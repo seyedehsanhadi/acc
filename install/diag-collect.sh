@@ -468,11 +468,12 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
   if [ -s "$DD/logs/flight.log" ]; then
     _cfgT=$(grep -m1 '^temperature=' "$DD/config.txt" 2>/dev/null | tr -d 'temperature=()')
     _cfgC=$(grep -m1 '^capacity=' "$DD/config.txt" 2>/dev/null | tr -d 'capacity=()')
-    awk -F, -v T="$_cfgT" -v C="$_cfgC" -v FL="$DD/logs/flight.log" '
+    _cfgM=$(stat -c %Y "$DD/config.txt" 2>/dev/null) || _cfgM=0
+    awk -F, -v T="$_cfgT" -v C="$_cfgC" -v CM="${_cfgM:-0}" -v FL="$DD/logs/flight.log" '
       BEGIN { split(T,t," "); ct=t[1]; mt=t[2]; rt=t[3]; st=t[4]
               split(C,c," "); pcap=c[4]
               first=0; gap=0; plug=0; unplug=0; n=0; tmin=99999; tmax=-99999
-              hotmax=0; hotmax_charging=0; hotshut=0; hotshut_on=0; over=0; prevpres=""; pgap=0 }
+              hotmax=0; hotmax_charging=0; hotshut=0; hotshut_on=0; over=0; prevpres=""; pgap=0; unk=0 }
       FILENAME!=FL { if ($3=="start") starts[++ns]=$1+0; next }
       NF<4 { next }
       { n++; ts=$1+0; cap=$2+0; st4=$4; pres=$6+0; dis=$7; raw=$12
@@ -490,17 +491,24 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         if (prevpres!="" && pres==0 && prevpres==1) unplug++
         prevpres=pres
         charging = (st4=="Charging" && dis=="false")
-        if (charging && pcap>0 && cap>pcap) over++
+        # Judge each line against the limits in force WHEN IT WAS WRITTEN: fields 13-15 on a current
+        # daemon. An older line has none, and the config in the bundle only speaks for lines written
+        # after its last change -- anything earlier ran under limits nobody recorded, so it is left
+        # out of the verdicts instead of being held to the current numbers.
+        if (NF>=15 && $13!="") { lp=$13+0; lm=$14+0; ls=$15+0; known=1 }
+        else if (CM>0 && ts>=CM) { lp=pcap+0; lm=mt+0; ls=st+0; known=1 }
+        else { known=0; unk++ }
+        if (known && charging && lp>0 && cap>lp) over++
         if (raw ~ /^-?[0-9]+$/ && raw != "") {
           tc = (raw+0 >= 100 || raw+0 <= -100) ? (raw+0)/10 : raw+0
           if (tc<tmin) tmin=tc; if (tc>tmax) tmax=tc
           # The sample that FIRST reads >=max_temp is the one the pause decision acts on, so it is
           # logged as still charging by construction. Only a hot+charging sample that FOLLOWS another
           # one means the pause did not happen (RMX3370 bundle: 41.1C charging, next loop Idle).
-          hotch = (mt>0 && tc>=mt && charging)
-          if (mt>0 && tc>=mt) { hotmax++; if (hotch && prevhotch) hotmax_charging++ }
+          hotch = (known && lm>0 && tc>=lm && charging)
+          if (known && lm>0 && tc>=lm) { hotmax++; if (hotch && prevhotch) hotmax_charging++ }
           prevhotch = hotch
-          if (st>0 && tc>=st) { hotshut++; if (charging) hotshut_on++ }
+          if (known && ls>0 && tc>=ls) { hotshut++; if (charging) hotshut_on++ }
           tseen++ } }
       END {
         if (n==0) { print "  (flight log present but empty)"; exit }
@@ -511,11 +519,15 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         if (rgap>600)
           printf "  daemon   : %.0fmin plugged gap spans a daemon start (reboot or restart), not a hung loop\n", rgap/60
         printf "  plugged  : %d plug-in, %d unplug events; battery %d%% at the end\n", plug, unplug, lastcap
+        if (unk>0)
+          printf "  note     : %d older samples predate the last config change and carry no limits; the limit and thermal verdicts below skip them\n", unk
         if (tseen==0)
           print "  temp     : NO TEMPERATURE IN THE LOG (field 12 absent) -- a thermal report CANNOT be answered from this bundle"
         else {
           printf "  temp     : %.1fC min, %.1fC max over the window (config: cooldown %s, max %s, resume %s, shutdown %s)\n", tmin, tmax, ct, mt, rt, st
-          if (hotmax==0 && hotshut==0)
+          if (n==unk)
+            print "  thermal  : no sample carries the limits it ran under -- no thermal verdict for this window"
+          else if (hotmax==0 && hotshut==0)
             printf "  thermal  : the pack never reached max_temp (%sC) while the daemon was watching -- a thermal complaint about THIS window has no basis in the data\n", mt
           if (hotmax>0 && hotmax_charging==0)
             printf "  thermal  : reached max_temp (%sC) on %d samples and charging was stopped every time -- the limit WORKED\n", mt, hotmax
@@ -524,8 +536,10 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
           if (hotshut>0)
             printf "  (!) thermal: reached shutdown_temp (%sC) on %d samples (%d while charging) -- check acc-logs/shutdown-trace.log: an entry means ACC powered off, NO entry means it did not fire\n", st, hotshut, hotshut_on
         }
-        if (over>0)
-          printf "  (!) limit : charging continued above pause_capacity (%s%%) on %d samples -- the limit did not hold\n", pcap, over
+        if (n==unk)
+          print "  limit    : no sample carries the limits it ran under -- no limit verdict for this window"
+        else if (over>0)
+          printf "  (!) limit : charging continued above the pause_capacity in force at the time on %d samples (now %s%%) -- the limit did not hold\n", over, pcap
         else if (pcap>0) printf "  limit    : never charged past pause_capacity (%s%%) in this window\n", pcap
       }' FS=' ' "$([ -f "$DD/logs/daemon-events.log" ] && echo "$DD/logs/daemon-events.log" || echo /dev/null)" FS=, "$DD/logs/flight.log" 2>/dev/null
   else

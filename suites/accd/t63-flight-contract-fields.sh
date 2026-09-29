@@ -78,9 +78,9 @@ _fmt=$(printf '%s' "$_code" | grep -o "'%s\(,%s\)*\\\\n'" | head -1)
 if [ -n "$_fmt" ]; then
   _ph=$(printf '%s' "$_fmt" | tr ',' '\n' | grep -c '%s') || _ph=0
   case "${_ph:-0}" in ''|*[!0-9]*) _ph=0;; esac
-  [ "${_ph:-0}" -eq 12 ] 2>/dev/null \
-    && ok "the flight record writes 12 fields, including vbus, ICL, supply type and temperature" \
-    || no "the flight record writes ${_ph} fields, expected 12 - a field is missing from the format string"
+  [ "${_ph:-0}" -eq 15 ] 2>/dev/null \
+    && ok "the flight record writes 15 fields, including vbus, ICL, supply type, temperature and the limits in force" \
+    || no "the flight record writes ${_ph} fields, expected 15 - a field is missing from the format string"
 else
   no "could not find the flight_rec format string"
 fi

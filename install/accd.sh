@@ -1032,12 +1032,18 @@ if ! $_INIT; then
     # stat calls after they cost 26% of a core at idle.
     #
     # APPENDED, never inserted: every existing reader indexes fields 1-11 positionally.
+    #
+    # Fields 13-15 are the pause_capacity, max_temp and shutdown_temp IN FORCE for this line. The
+    # diag used to judge the whole window against the config at collection time, so a Galaxy S7
+    # that charged to 75% under an 80% limit on Monday was reported as "the limit did not hold" on
+    # Tuesday, after the user lowered it to 60%. Shell variables, no fork.
     [ -n "${temp:-}" ] && { read _fq < "$temp" 2>/dev/null || :; }
-    { printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s 2>/dev/null)" "$(batt_cap 2>/dev/null)" \
+    { printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s 2>/dev/null)" "$(batt_cap 2>/dev/null)" \
         "$(cat "$currFile" 2>/dev/null)" "$(read_status 2>/dev/null)" \
         "$(online 2>/dev/null && echo 1 || echo 0)" "$(present 2>/dev/null && echo 1 || echo 0)" \
         "${chDisabledByAcc:-?}" "${1:-loop}" \
-        "${_fv:-}" "${_fi:-}" "${_ft:-}" "${_fq:-}" >> "$dataDir/logs/flight.log"; } 2>/dev/null || :
+        "${_fv:-}" "${_fi:-}" "${_ft:-}" "${_fq:-}" \
+        "${capacity[3]:-}" "${temperature[1]:-}" "${temperature[3]:-}" >> "$dataDir/logs/flight.log"; } 2>/dev/null || :
     # rc22: name a collapsed fast-charge contract when it happens.
     #
     # The curtana report is a charger that advertises HVDCP or PD sitting at 5V, delivering ~5.8W
