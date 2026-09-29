@@ -2023,12 +2023,33 @@ if ! $_INIT; then
           _cdGone=false
 
           if [ -z "${cooldownCurrent-}" ]; then
-            dsys_batt set ac 1
-            # The override froze whatever status Android had, so the hold showed the charging
-            # animation and the charge half showed "not charging" (RMX3370 report). Say what is
-            # actually happening in each half: plugged and not charging here, charging below.
-            dsys_batt set status 4 >/dev/null 2>&1 || :
+            # Freeze Android's plug state ONLY on a switch that makes the charger vanish.
+            #
+            # The freeze exists so the notification does not flash "unplugged" on every hold. A
+            # switch like oplus mmi_charging_enable never drops the charger - the kernel keeps
+            # online=1 and Android already shows the true "plugged, not charging" - so freezing
+            # there only lies: the RMX3370 status bar showed the charging icon during the hold
+            # and the other icon during the charge, and ColorOS mixes its own battery service in,
+            # so rewriting the status could not fix it. Measured once per switch: the first hold
+            # runs unfrozen and reads the kernel online nodes; a switch that dropped them gets the
+            # freeze from then on (one flash, once), everything else is never touched.
+            if [ -z "${_cdFreeze-}" ] || [ "${_cdFreezeSw-}" != "${chargingSwitch[*]-}" ]; then
+              _cdFreeze=unknown; _cdFreezeSw="${chargingSwitch[*]-}"
+            fi
+            if [ "$_cdFreeze" = true ]; then
+              dsys_batt set ac 1
+              dsys_batt set status 4 >/dev/null 2>&1 || :
+            fi
             disable_charging || :
+            if [ "$_cdFreeze" = unknown ]; then
+              sleep 2
+              if online; then _cdFreeze=false
+              else
+                _cdFreeze=true
+                dsys_batt set ac 1
+                dsys_batt set status 4 >/dev/null 2>&1 || :
+              fi
+            fi
             _cd_wait ${cooldownRatio[1]:-${loopDelay[0]}} _cd_held || _cdGone=true
             # rc22: re-check the temperature across the sleep. The loop's own gate above tested it
             # BEFORE the off-phase, and this re-enable is on the other side of a wait that can run
@@ -2038,7 +2059,7 @@ if ! $_INIT; then
             # shape as the three re-enable paths that DID let charging resume over the limit.
             _temp_hold || enable_charging
             if $_cdGone; then break; fi
-            dsys_batt set status 2 >/dev/null 2>&1 || :
+            [ "$_cdFreeze" != true ] || dsys_batt set status 2 >/dev/null 2>&1 || :
             # The `set ac 1` above is cosmetic (it stops the notification flickering while the
             # switch is toggled) but it also stops Android's battery updates, and a long
             # cooldown on a hot phone never leaves this loop -- so before rc20 the level stayed
@@ -2070,6 +2091,7 @@ if ! $_INIT; then
             # moment after it was applied -- device-caught: the mask never survived a loop.
             _cd_refresh() {
               ${capacity[4]:-false} && return 0
+              [ "$_cdFreeze" = true ] || return 0
               _cdLvl=$(batt_cap)
               case ${_cdLvl:-x} in
                 ''|*[!0-9]*) ;;
