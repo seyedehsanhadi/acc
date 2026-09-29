@@ -243,6 +243,8 @@ if [ -f "$_PS" ]; then _pl=$(wc -l <"$_PS" 2>/dev/null); _pp=$(grep -icE 'panic|
   case ${_pl:-x} in ''|*[!0-9]*) _pl=0;; esac
   case ${_pp:-x} in ''|*[!0-9]*) _pp=0;; esac
   [ "$_pl" -gt 0 ] && [ $(( _pp * 100 / _pl )) -ge 2 ] && REBOOT_SIGNAL=true; fi
+# The mode below forces collection, not evidence: the verdict reports only what was detected.
+_crashSeen=$CRASH_SIGNAL; _rebootSeen=$REBOOT_SIGNAL
 case "$MODE" in full) CRASH_SIGNAL=true; REBOOT_SIGNAL=true ;; min) CRASH_SIGNAL=false; REBOOT_SIGNAL=false ;; esac
 
 # ---- current-state verdict inputs (turn the captured config+state into a plain-language read) ----
@@ -389,8 +391,9 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
       echo "  (!) battery authentication FAILED (kernel: '${_V_bs}')${_V_pdv:+, port at ${_V_pdv}mV} -> this phone's kernel gates high-voltage fast charging on a battery check, and the check said no. It will hold a 5V contract whatever the charger offers. NOT ACC (ACC never touches this). Usual causes: a replaced/aftermarket battery, or a handshake that failed this plug -- reboot and replug to re-run it."
       _vn=$((_vn+1)) ;;
   esac
-  $CRASH_SIGNAL && { echo "  (!) fresh crash/ANR/native captured -> see crash/"; _vn=$((_vn+1)); }
-  $REBOOT_SIGNAL && { echo "  (!) abnormal reboot signalled (sys.boot.reason=$(getprop sys.boot.reason)) -> see reboot/"; _vn=$((_vn+1)); }
+  [ "$(cat /sys/class/power_supply/battery/store_mode 2>/dev/null)" = 1 ] && { echo "  (!) Samsung Store Mode is ON (battery/store_mode=1): the kernel stops charging near 70% whatever ACC's limit is. NOT ACC. Writing 0 may not clear it; a reboot did on SM-A226B."; _vn=$((_vn+1)); }
+  $_crashSeen && { echo "  (!) fresh crash/ANR/native captured -> see crash/"; _vn=$((_vn+1)); }
+  $_rebootSeen && { echo "  (!) abnormal reboot signalled (sys.boot.reason=$(getprop sys.boot.reason)) -> see reboot/"; _vn=$((_vn+1)); }
   # all-clear ONLY if we actually verified daemon UP and read the limit -- never a blind reassurance
   [ "$_vn" = 0 ] && [ "$_dOK" = 1 ] && [ "$_capOK" = 1 ] && echo "  all clear: daemon up, charge limit read and normal, no fresh crash or abnormal reboot"
   echo
@@ -465,11 +468,12 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
   if [ -s "$DD/logs/flight.log" ]; then
     _cfgT=$(grep -m1 '^temperature=' "$DD/config.txt" 2>/dev/null | tr -d 'temperature=()')
     _cfgC=$(grep -m1 '^capacity=' "$DD/config.txt" 2>/dev/null | tr -d 'capacity=()')
-    awk -F, -v T="$_cfgT" -v C="$_cfgC" '
+    awk -F, -v T="$_cfgT" -v C="$_cfgC" -v FL="$DD/logs/flight.log" '
       BEGIN { split(T,t," "); ct=t[1]; mt=t[2]; rt=t[3]; st=t[4]
               split(C,c," "); pcap=c[4]
               first=0; gap=0; plug=0; unplug=0; n=0; tmin=99999; tmax=-99999
               hotmax=0; hotmax_charging=0; hotshut=0; hotshut_on=0; over=0; prevpres=""; pgap=0 }
+      FILENAME!=FL { if ($3=="start") starts[++ns]=$1+0; next }
       NF<4 { next }
       { n++; ts=$1+0; cap=$2+0; st4=$4; pres=$6+0; dis=$7; raw=$12
         if (first==0) { first=ts; prevts=ts }
@@ -479,7 +483,8 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         # be deciding every few seconds, so a gap there is the "daemon hung while acc.lock said
         # alive" signature that flight.log is the only honest witness to.
         if (ts-prevts > gap) gap=ts-prevts
-        if (pres==1 && prevpres==1 && ts-prevts > pgap) pgap=ts-prevts
+        if (pres==1 && prevpres==1 && ts-prevts > pgap) { restart=0; for (i=1;i<=ns;i++) if (starts[i]>prevts && starts[i]<=ts) restart=1
+          if (restart) { if (ts-prevts > rgap) rgap=ts-prevts } else pgap=ts-prevts }
         prevts=ts; last=ts; lastcap=cap
         if (prevpres!="" && pres==1 && prevpres==0) plug++
         if (prevpres!="" && pres==0 && prevpres==1) unplug++
@@ -498,6 +503,8 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         printf "  window   : %.1fh of daemon history, %d samples, largest gap %.0fmin (unplugged naps are normal)\n", dur, n, gap/60
         if (pgap>600)
           printf "  (!) daemon: %.0fmin with NO flight record WHILE PLUGGED -- the loop was not running. acc.lock and a live PID do not prove it was; this file is the only honest heartbeat.\n", pgap/60
+        if (rgap>600)
+          printf "  daemon   : %.0fmin plugged gap spans a daemon start (reboot or restart), not a hung loop\n", rgap/60
         printf "  plugged  : %d plug-in, %d unplug events; battery %d%% at the end\n", plug, unplug, lastcap
         if (tseen==0)
           print "  temp     : NO TEMPERATURE IN THE LOG (field 12 absent) -- a thermal report CANNOT be answered from this bundle"
@@ -515,7 +522,7 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         if (over>0)
           printf "  (!) limit : charging continued above pause_capacity (%s%%) on %d samples -- the limit did not hold\n", pcap, over
         else if (pcap>0) printf "  limit    : never charged past pause_capacity (%s%%) in this window\n", pcap
-      }' "$DD/logs/flight.log" 2>/dev/null
+      }' FS=' ' "$([ -f "$DD/logs/daemon-events.log" ] && echo "$DD/logs/daemon-events.log" || echo /dev/null)" FS=, "$DD/logs/flight.log" 2>/dev/null
   else
     echo "  NO FLIGHT LOG -- the daemon has written no charge history. Nothing here can be answered from behaviour; start with env/daemon-detail.txt."
   fi

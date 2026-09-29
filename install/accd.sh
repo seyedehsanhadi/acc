@@ -2318,6 +2318,12 @@ if ! $_INIT; then
               # Opt the popups back in with `acc -s warnings=on`.
               if present 2>/dev/null && ! online 2>/dev/null; then
                 [ -f $TMPDIR/.resumewarned ] || { touch $TMPDIR/.resumewarned 2>/dev/null || :; warn_once_per resume-replug 1800 "⚠️ ACC: the charger stopped responding (online=0) at your ${capacity[2]:-?}% limit - UNPLUG and REPLUG the cable (or reboot) to resume. Your switch is fine; ACC won't change it."; }
+              elif [ "$(cat battery/store_mode 2>/dev/null)" = 1 ]; then
+                # Samsung Store Mode holds the pack near 70% in the kernel with every switch ON. SM-A226B:
+                # kernel "Not charging" at 70% with ACC holding no cut, store_mode read 1, a write of 0
+                # read back 1, and the next boot read 0 and charged to the 80% limit. Blaming or
+                # replacing the switch here would discard a working one.
+                [ -f $TMPDIR/.resumewarned ] || { touch $TMPDIR/.resumewarned 2>/dev/null || :; warn_once_per resume-store-mode 1800 "⚠️ ACC: Samsung Store Mode is on (battery/store_mode=1). The phone itself stops charging near 70%, below your ${capacity[3]:-?}% limit. ACC cannot turn it off; a reboot cleared it on the phone this was seen on. Your charging switch is fine."; }
               elif [ -f $dataDir/.user-locked ]; then
                 # rc8: user-locked switch not resuming -> WARN, never auto-replace (respect the lock).
                 [ -f $TMPDIR/.resumewarned ] || { touch $TMPDIR/.resumewarned 2>/dev/null || :; warn_once_per resume-locked 1800 "⚠️ ACC: charging isn't resuming at your ${capacity[2]:-?}% limit with your locked switch. Pick another in AccA - ACC will NOT change a locked switch."; }
@@ -2335,6 +2341,11 @@ if ! $_INIT; then
             # gets its first kick immediately instead of waiting out a stale window.
             rm $TMPDIR/.resumefail $TMPDIR/.resumewarned $TMPDIR/.rekick 2>/dev/null || :
           fi
+          # The release above ends the thermal pause. Clearing the latch was left to the charging
+          # branch, which only does it once chDisabledByAcc is false, and enable_charging keeps that
+          # flag while current has not shown up yet. RMX3370 at 3.5A crossed resume_temp before the
+          # next pass and was cut again: ten 20s bursts in twenty minutes at resume_temp.
+          mtReached=false
         fi
 
         # auto-shutdown (rc23c: a function now, so the firmware-limit branch can reach it too).

@@ -291,7 +291,16 @@ present() {
   for i in $_presentF; do
     v=
     { read -r v < $i; } 2>/dev/null || :
-    case "$v" in 1) return 0;; esac
+    case "$v" in 1) ;; *) continue;; esac
+    # Samsung sec_battery (batt_slate_mode) reports its wireless receiver as present=1 with nothing
+    # attached, and publishes the attached cable type in battery/online, where 1 means none. SM-F946B
+    # unplugged: wireless/present=1, every */online=0, battery/online=1. Trusting that present held
+    # Android's masked status at "AC powered" after every unplug.
+    if [ "$i" = wireless/present ] && [ -f battery/batt_slate_mode ]; then
+      v=; { read -r v < battery/online; } 2>/dev/null || :
+      [ "$v" != 1 ] || continue
+    fi
+    return 0
   done
   # rc22b: nothing reported present=1, and that is NOT proof the cable is out.
   #

@@ -272,7 +272,13 @@ _se_plugged() {
   local _n= _v=
   for _n in $(_se_supply_nodes present); do
     _v=; { read -r _v < "/sys/class/power_supply/$_n"; } 2>/dev/null || :
-    case "$_v" in 1) echo true; return;; esac
+    case "$_v" in 1) ;; *) continue;; esac
+    # Same Samsung wireless-receiver exception as present() in batt-interface.sh.
+    if [ "$_n" = wireless/present ] && [ -f /sys/class/power_supply/battery/batt_slate_mode ]; then
+      _v=; { read -r _v < /sys/class/power_supply/battery/online; } 2>/dev/null || :
+      [ "$_v" != 1 ] || continue
+    fi
+    echo true; return
   done
   # Nothing claims present, which is NOT proof the cable is out -- present() documents the fuxi
   # case at length. Fall back to online across the SAME filtered set.

@@ -136,6 +136,26 @@ magisk_busybox="$(ls /data/adb/*/bin/busybox /data/adb/magisk/busybox 2>/dev/nul
     ${BB_OPTIONAL:-false} && echo "-> BB_OPTIONAL set: continuing with /system tools (some steps limited)" || exit 3
   }
 }
+# timeout(1) is `timeout SECS PROG` on toybox and busybox >= 1.30, but `timeout -t SECS PROG` on
+# older busybox. SM-G935V (SuperSU, /system/xbin/busybox): `timeout 10 flock -x 0` tried to run a
+# program named 10, so `acc -s` and every AccA setting write failed with "no settings were saved".
+# Every caller uses the modern form, so the applet ACC installs is corrected once, here.
+[ -f $busybox_dir/.timeout-ok ] || {
+  if ! $busybox_dir/timeout 1 true 2>/dev/null && $busybox_dir/timeout -t 1 true 2>/dev/null; then
+    _tbb=$($busybox_dir/readlink -f $busybox_dir/timeout 2>/dev/null || readlink -f $busybox_dir/timeout 2>/dev/null || :)
+    case "${_tbb:-}" in
+      ''|*/timeout) ;;
+      # ponytail: -k is dropped, old busybox has no kill-after; the TERM at SECS still fires.
+      *) printf '%s\n' '#!/system/bin/sh' \
+           'while :; do case "$1" in -k) shift 2;; -s) _s=$2; shift 2;; *) break;; esac; done' \
+           "_t=\$1; shift; exec $_tbb timeout -t \"\$_t\" \${_s:+-s \"\$_s\"} \"\$@\"" \
+           > $busybox_dir/.timeout.new 2>/dev/null && chmod 0755 $busybox_dir/.timeout.new 2>/dev/null \
+           && mv -f $busybox_dir/.timeout.new $busybox_dir/timeout 2>/dev/null || :;;
+    esac
+    unset _tbb
+  fi
+  touch $busybox_dir/.timeout-ok 2>/dev/null || :
+}
 # rc23b: this tested the WRONG DIRECTORY, and it cost the switch scanner its daemon.
 #
 # $bin_dir is where a user MAY drop a static busybox; it is empty on both test phones. $busybox_dir

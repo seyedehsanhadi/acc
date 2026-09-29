@@ -150,7 +150,7 @@ As the project gets bigger and more popular, the need for coffee goes up as well
 - Android or KaiOS
 - Any root solution (e.g., KernelSU, Magisk, SuperSU, etc)
 - [Busybox\*](https://github.com/Magisk-Modules-Repo/busybox-ndk) (only if not rooted with KernelSU or Magisk)
-- Non KernelSU/Magisk installs require a way of running `/data/adb/vr25/acc/service.sh` on boot to initialize acc.
+- Non KernelSU/Magisk installs require a way of running `/data/adb/vr25/acc/service.sh` on boot to initialize acc. See [Rooted without Magisk or KernelSU](#rooted-without-magisk-or-kernelsu-supersu-and-others).
 - Terminal emulator
 - Root text editor (optional)
 
@@ -159,6 +159,26 @@ Permissions (`0755`) are set automatically, as needed.
 Precedence: /data/adb/vr25/bin/busybox > KernelSu's or Magisk's busybox > system's busybox
 
 Other executables or static binaries can also be placed in `/data/adb/vr25/bin/` (with proper permissions) instead of being installed system-wide.
+
+
+### Rooted without Magisk or KernelSU (SuperSU and others)
+
+Magisk and KernelSU run ACC's `service.sh` at every boot. Other root solutions don't, so ACC needs a tarball install and a boot hook.
+
+1. Download `install-tarball.sh` and the `acc_*.tgz` from the same release into one folder, then run as root: `sh install-tarball.sh`
+2. Install Termux:Boot from the same source as Termux (both from F-Droid or both from GitHub) and open it once. In a normal Termux prompt, not inside `su` (a root shell sets `$HOME` to `/` and the files land in the wrong place), run:
+
+```
+mkdir -p ~/.termux/boot
+printf '%s\n' '#!/data/data/com.termux/files/usr/bin/sh' 'su -c "test -f /dev/acca || sh /data/adb/vr25/acc/service.sh"' > ~/.termux/boot/start-acc
+chmod 700 ~/.termux/boot/start-acc
+```
+
+Grant Termux permanent root when asked. Any other tool that runs a root command at boot (init.d, su.d, a Tasker or MacroDroid root action) can run that same `su -c` line instead.
+
+3. Reboot, wait a minute, then check: `su -c 'pgrep -f accd.sh >/dev/null && echo ACC_ON || echo ACC_OFF'`. Use `pgrep`; on older Android `ps | grep accd` misses the daemon even while it runs.
+
+Until the `acc` command is on your PATH, call it as `/dev/acc` (after ACC has started) or `sh /data/adb/vr25/acc/acc.sh`. Old system busybox builds (before 1.30), common on these phones, are handled automatically.
 
 
 ---
