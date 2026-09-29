@@ -1986,9 +1986,10 @@ if ! $_INIT; then
           # user enabled cooldown, and a session is actually live. On every other phone this line
           # is dead code. Temperature safety is untouched - max_temp still pauses and shutdown_temp
           # still fires; only the comfort throttle is skipped, and the user is told once a day.
-          # $TMPDIR/.fcguard-off disables it live, no reflash.
+          # $TMPDIR/.fcguard-off disables it live, no reflash; $dataDir/.fcguard-off keeps it off across
+          # reboots for a user who prefers the cooldown cycle over a fast charge (hot-climate RMX3370).
           if $cooldown && fast_session; then
-            warn_once_per fcguard 86400 "ACC: skipped the cooldown cycle while fast charge is active - toggling would drop it to slow USB until you replug. (Override: create $TMPDIR/.fcguard-off)"
+            warn_once_per fcguard 86400 "ACC: skipped the cooldown cycle while fast charge is active - toggling would drop it to slow USB until you replug. (To cool down anyway and accept slow charging: create $dataDir/.fcguard-off)"
             cooldown=false
             break
           fi
@@ -2414,7 +2415,7 @@ if ! $_INIT; then
     # session nodes (cached list, computed at init). Test hooks: .fcguard-force pretends a
     # session is live (bench testing); .fcguard-off disables the guard entirely (A/B on the
     # tester's phone without reflashing).
-    [ ! -f $TMPDIR/.fcguard-off ] || return 1
+    [ ! -f $TMPDIR/.fcguard-off ] && [ ! -f $dataDir/.fcguard-off ] || return 1
     [ ! -f $TMPDIR/.fcguard-force ] || return 0
     local _n= _v= _fcv=
 
