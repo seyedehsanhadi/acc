@@ -2002,10 +2002,34 @@ if ! $_INIT; then
 
           _lt_pause_cap && [ $(temp_now) -lt $(( ${temperature[1]} * 10 )) ] && is_charging || break
 
+          # Every wait in the cycle watches the plug. The loop gate above runs once per cycle, and a
+          # cycle is cooldown_charge + cooldown_pause (60s on the RMX3370 report), so an unplug in
+          # the middle kept Android frozen at "AC powered, charging" for up to a whole cycle. present
+          # is builtin reads of the kernel nodes, never Android's (frozen) view.
+          #
+          # During the hold the switch is off, and present falls back to online and then to the
+          # status - both of which can read "unplugged" on a phone whose switch cuts the input. So
+          # the hold trusts only real present nodes and otherwise waits it out as before.
+          _cd_held() { [ -n "${_presentF:-}" ] || return 0; present; }
+          _cd_wait() {
+            local _left=$1 _chk=${2:-present}
+            case $_left in ''|*[!0-9]*) sleep ${loopDelay[0]}; return 0;; esac
+            while [ $_left -gt 0 ]; do
+              $_chk || return 1
+              if [ $_left -gt 3 ]; then sleep 3; _left=$(( _left - 3 )); else sleep $_left; _left=0; fi
+            done
+            $_chk
+          }
+          _cdGone=false
+
           if [ -z "${cooldownCurrent-}" ]; then
             dsys_batt set ac 1
+            # The override froze whatever status Android had, so the hold showed the charging
+            # animation and the charge half showed "not charging" (RMX3370 report). Say what is
+            # actually happening in each half: plugged and not charging here, charging below.
+            dsys_batt set status 4 >/dev/null 2>&1 || :
             disable_charging || :
-            sleep ${cooldownRatio[1]:-${loopDelay[0]}}
+            _cd_wait ${cooldownRatio[1]:-${loopDelay[0]}} _cd_held || _cdGone=true
             # rc22: re-check the temperature across the sleep. The loop's own gate above tested it
             # BEFORE the off-phase, and this re-enable is on the other side of a wait that can run
             # for a whole cooldownRatio. A pack that crossed max_temp during it would be handed
@@ -2013,6 +2037,8 @@ if ! $_INIT; then
             # switch off makes that unlikely but not impossible under load, and it is the same
             # shape as the three re-enable paths that DID let charging resume over the limit.
             _temp_hold || enable_charging
+            if $_cdGone; then break; fi
+            dsys_batt set status 2 >/dev/null 2>&1 || :
             # The `set ac 1` above is cosmetic (it stops the notification flickering while the
             # switch is toggled) but it also stops Android's battery updates, and a long
             # cooldown on a hot phone never leaves this loop -- so before rc20 the level stayed
@@ -2056,9 +2082,9 @@ if ! $_INIT; then
             case $_cdHalf in
               ''|*[!0-9]*) sleep ${loopDelay[0]};;
               *) if [ $_cdHalf -ge 4 ]; then
-                   sleep $(( _cdHalf / 2 )); _cd_refresh; sleep $(( _cdHalf - _cdHalf / 2 ))
+                   _cd_wait $(( _cdHalf / 2 )) || break; _cd_refresh; _cd_wait $(( _cdHalf - _cdHalf / 2 )) || break
                  else
-                   sleep $_cdHalf
+                   _cd_wait $_cdHalf || break
                  fi;;
             esac
           else
