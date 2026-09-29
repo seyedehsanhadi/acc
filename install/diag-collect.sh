@@ -494,7 +494,12 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         if (raw ~ /^-?[0-9]+$/ && raw != "") {
           tc = (raw+0 >= 100 || raw+0 <= -100) ? (raw+0)/10 : raw+0
           if (tc<tmin) tmin=tc; if (tc>tmax) tmax=tc
-          if (mt>0 && tc>=mt) { hotmax++; if (charging) hotmax_charging++ }
+          # The sample that FIRST reads >=max_temp is the one the pause decision acts on, so it is
+          # logged as still charging by construction. Only a hot+charging sample that FOLLOWS another
+          # one means the pause did not happen (RMX3370 bundle: 41.1C charging, next loop Idle).
+          hotch = (mt>0 && tc>=mt && charging)
+          if (mt>0 && tc>=mt) { hotmax++; if (hotch && prevhotch) hotmax_charging++ }
+          prevhotch = hotch
           if (st>0 && tc>=st) { hotshut++; if (charging) hotshut_on++ }
           tseen++ } }
       END {
@@ -515,7 +520,7 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
           if (hotmax>0 && hotmax_charging==0)
             printf "  thermal  : reached max_temp (%sC) on %d samples and charging was stopped every time -- the limit WORKED\n", mt, hotmax
           if (hotmax_charging>0)
-            printf "  (!) thermal: ACC READ >=max_temp (%sC) on %d samples AND WAS STILL CHARGING on %d of them -- it saw the temperature and did not pause. This is the defect, not a missing reading.\n", mt, hotmax, hotmax_charging
+            printf "  (!) thermal: ACC READ >=max_temp (%sC) on %d samples AND WAS STILL CHARGING a loop later on %d of them -- it saw the temperature and did not pause. This is the defect, not a missing reading.\n", mt, hotmax, hotmax_charging
           if (hotshut>0)
             printf "  (!) thermal: reached shutdown_temp (%sC) on %d samples (%d while charging) -- check acc-logs/shutdown-trace.log: an entry means ACC powered off, NO entry means it did not fire\n", st, hotshut, hotshut_on
         }
