@@ -802,12 +802,18 @@ grab env/daemon-detail.txt "daemon process state (all PIDs=concurrency, stat=D=h
   # `pgrep -f accd.sh` matches THIS collector: the pattern is inside our own command line, so the
   # two staging shells are listed as daemons under a header that calls more than one a concurrent-
   # write risk. A bluejay bundle reported 3 PIDs for 1 daemon. Drop our own process group.
-  _selfpg=$$; _accpids=""; for _p in $(pgrep -f accd.sh 2>/dev/null); do
+  # A subshell the daemon forks - every $(...) and ( ... ) - carries the same command line, so a
+  # bundle taken mid-cycle listed the daemon twice (RMX3370: 28209 in both bundles, plus a
+  # different short-lived PID each time). A PID whose parent is also matched is that child.
+  _selfpg=$$; _accpids=""; _all=" $(pgrep -f accd.sh 2>/dev/null | tr "\n" " ")"
+  for _p in $_all; do
     [ "$_p" = "$_selfpg" ] && continue
-    case "$(ps -o cmd -p $_p 2>/dev/null)" in *diag-collect*|*_MANIFEST*|*pgrep*) continue ;; esac
+    case "$(tr "\0" " " < /proc/$_p/cmdline 2>/dev/null)" in *diag-collect*|*_MANIFEST*|*pgrep*) continue ;; esac
+    _pp=$(sed -n "s/^PPid:[[:space:]]*//p" /proc/$_p/status 2>/dev/null)
+    case "$_all" in *" ${_pp:-x} "*) continue ;; esac
     _accpids="$_accpids $_p"; done
   echo "== accd processes (pid + cmdline; more than one = concurrent-write risk) =="
-  if [ -n "${_accpids# }" ]; then for _p in $_accpids; do echo "$_p $(ps -o cmd -p $_p 2>/dev/null | grep -v "^ *CMD" | head -1)"; done
+  if [ -n "${_accpids# }" ]; then for _p in $_accpids; do echo "$_p $(tr "\0" " " < /proc/$_p/cmdline 2>/dev/null)"; done
   else echo "(none -- daemon down)"; fi
   echo "== ps state (STAT D = stuck in kernel; USER must be root) =="; for _p in $_accpids; do ps -o pid,user,stat,wchan,cmd -p $_p 2>/dev/null | grep -v "^\s*PID"; done
   echo "== selinux: $(getenforce 2>/dev/null) =="

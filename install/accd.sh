@@ -2040,6 +2040,10 @@ if ! $_INIT; then
               dsys_batt set ac 1
               dsys_batt set status 4 >/dev/null 2>&1 || :
             fi
+            # The hold is timed from the cut, not from after it: disable_charging confirms the cut
+            # with its own sleeps, and waiting the full cooldown_pause on top made a 15s hold 16-19s
+            # on the RMX3370 (write ledger). Only the remainder is waited here.
+            _cdT0=$(date +%s 2>/dev/null) || _cdT0=
             disable_charging || :
             if [ "$_cdFreeze" = unknown ]; then
               sleep 2
@@ -2050,7 +2054,13 @@ if ! $_INIT; then
                 dsys_batt set status 4 >/dev/null 2>&1 || :
               fi
             fi
-            _cd_wait ${cooldownRatio[1]:-${loopDelay[0]}} _cd_held || _cdGone=true
+            _cdHold=${cooldownRatio[1]:-${loopDelay[0]}}
+            case "$_cdHold:$_cdT0" in
+              *[!0-9:]*|:*|*:) ;;
+              *) _cdHold=$(( _cdHold - ( $(date +%s 2>/dev/null || echo $_cdT0) - _cdT0 ) ))
+                 [ $_cdHold -ge 0 ] || _cdHold=0;;
+            esac
+            _cd_wait $_cdHold _cd_held || _cdGone=true
             # rc22: re-check the temperature across the sleep. The loop's own gate above tested it
             # BEFORE the off-phase, and this re-enable is on the other side of a wait that can run
             # for a whole cooldownRatio. A pack that crossed max_temp during it would be handed
