@@ -3913,7 +3913,13 @@ if ! $_INIT; then
   # to the normal path. The writes are the same idempotent sweep used on the resume side: a node
   # already permissive is not re-poked, which matters because re-writing these re-triggers AICL
   # and collapses fast charge.
-  _icl=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
+  # The level through the path batt-interface resolved, never a hardcoded "battery": Huawei/Honor
+  # name it "Battery", the cat failed, and under set -e the assignment took the whole daemon down
+  # on every start since rc21 (STK-L22: start, exit code 1, no flight log, charging unmanaged).
+  case "${battCapacity:-battery/capacity}" in
+    /*) _icf=$battCapacity;; *) _icf=/sys/class/power_supply/${battCapacity:-battery/capacity};;
+  esac
+  _icl=; { read -r _icl < "$_icf"; } 2>/dev/null || :
   _icp=${capacity[3]-}
   case "${_icl:-x}" in ''|*[!0-9]*) _icl=;; esac
   case "${_icp:-x}" in ''|*[!0-9]*) _icp=;; esac

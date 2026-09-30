@@ -250,8 +250,14 @@ case "$MODE" in full) CRASH_SIGNAL=true; REBOOT_SIGNAL=true ;; min) CRASH_SIGNAL
 # ---- current-state verdict inputs (turn the captured config+state into a plain-language read) ----
 _V_cap=$(grep -m1 '^capacity=' $DD/config.txt 2>/dev/null | sed 's/^capacity=//; s/[()]//g')
 _V_resume=$(echo "$_V_cap" | awk '{print $3}'); _V_pause=$(echo "$_V_cap" | awk '{print $4}')
-_V_batt=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
-_V_status=$(cat /sys/class/power_supply/battery/status 2>/dev/null)
+# Huawei/Honor name the battery supply "Battery"; every hardcoded "battery" read came back empty and
+# the summary showed status=- level=- on a phone that was charging (STK-L22). Exported so the
+# sh -c collectors below resolve the same node.
+_PSB=/sys/class/power_supply/battery
+[ -e $_PSB/capacity ] || [ ! -e /sys/class/power_supply/Battery/capacity ] || _PSB=/sys/class/power_supply/Battery
+export _PSB
+_V_batt=$(cat $_PSB/capacity 2>/dev/null)
+_V_status=$(cat $_PSB/status 2>/dev/null)
 case "${_V_pause:-}" in ''|*[!0-9]*) _V_pause= ;; esac
 case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
 
@@ -332,7 +338,7 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         esac
       else
         _susp_node="battery/input_suspend"; _susp_want=1
-        _susp_now=$(cat /sys/class/power_supply/battery/input_suspend 2>/dev/null)
+        _susp_now=$(cat $_PSB/input_suspend 2>/dev/null)
       fi
       if [ -n "$_susp_now" ] && [ "$_susp_now" = "$_susp_want" ]; then _susp=1; else _susp=0; fi
       if [ "$_V_pause" -ge 100 ]; then echo "  (!) charge limit pause=${_V_pause}% [capacity=($_V_cap)] -> NO protective limit (charges to full)"; _vn=$((_vn+1))
@@ -357,8 +363,8 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
   # IS charge_control_limit (0 on, 4 off), so a held limit reads 4 of 4 and this line would have
   # blamed the ROM for a cut ACC made on purpose. When ACC owns the node, say nothing: silence is
   # better than a confident wrong accusation, and the charge-limit lines above already cover it.
-  _V_ccl=$(cat /sys/class/power_supply/battery/charge_control_limit 2>/dev/null | head -1)
-  _V_cclm=$(cat /sys/class/power_supply/battery/charge_control_limit_max 2>/dev/null | head -1)
+  _V_ccl=$(cat $_PSB/charge_control_limit 2>/dev/null | head -1)
+  _V_cclm=$(cat $_PSB/charge_control_limit_max 2>/dev/null | head -1)
   case "${_V_swn:-}" in *charge_control_limit*) _V_ccl=; _V_cclm=;; esac
   case "${_V_ccl:-}${_V_cclm:-}" in *[!0-9]*|'') : ;; *)
     if [ "$_V_cclm" -gt 0 ] && [ "$_V_ccl" -gt 0 ]; then
@@ -404,7 +410,7 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
       echo "  (!) battery authentication FAILED (kernel: '${_V_bs}')${_V_pdv:+, port at ${_V_pdv}mV} -> this phone's kernel gates high-voltage fast charging on a battery check, and the check said no. It will hold a 5V contract whatever the charger offers. NOT ACC (ACC never touches this). Usual causes: a replaced/aftermarket battery, or a handshake that failed this plug -- reboot and replug to re-run it."
       _vn=$((_vn+1)) ;;
   esac
-  [ "$(cat /sys/class/power_supply/battery/store_mode 2>/dev/null)" = 1 ] && { echo "  (!) Samsung Store Mode is ON (battery/store_mode=1): the kernel stops charging near 70% whatever ACC's limit is. NOT ACC. Writing 0 may not clear it; a reboot did on SM-A226B."; _vn=$((_vn+1)); }
+  [ "$(cat $_PSB/store_mode 2>/dev/null)" = 1 ] && { echo "  (!) Samsung Store Mode is ON (battery/store_mode=1): the kernel stops charging near 70% whatever ACC's limit is. NOT ACC. Writing 0 may not clear it; a reboot did on SM-A226B."; _vn=$((_vn+1)); }
   $_crashSeen && { echo "  (!) fresh crash/ANR/native captured -> see crash/"; _vn=$((_vn+1)); }
   $_rebootSeen && { echo "  (!) abnormal reboot signalled (sys.boot.reason=$(getprop sys.boot.reason)) -> see reboot/"; _vn=$((_vn+1)); }
   # all-clear ONLY if we actually verified daemon UP and read the limit -- never a blind reassurance
@@ -454,11 +460,11 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
   echo "  daemon : $(pgrep -f accd.sh >/dev/null && echo UP || echo DOWN)   /dev/acc=$([ -e /dev/acc ] && echo ok || echo MISSING)   tmpfs=$([ -d $T ] && echo ok || echo absent)"
   echo
   echo "[charging now]"
-  _bt=$(cat /sys/class/power_supply/battery/temp 2>/dev/null); case "$_bt" in ''|*[!0-9-]*) _bt= ;; esac
-  _bl=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
-  echo "  status=$(cat /sys/class/power_supply/battery/status 2>/dev/null || echo -) level=${_bl:--}$([ -n "$_bl" ] && echo %) temp=$([ -n "$_bt" ] && echo "$((_bt/10))C (raw $_bt, assumes deci-C)" || echo -) health=$(cat /sys/class/power_supply/battery/health 2>/dev/null || echo -)"
-  echo "  current_now=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null) voltage_now=$(cat /sys/class/power_supply/battery/voltage_now 2>/dev/null) charge_type=$(cat /sys/class/power_supply/battery/charge_type 2>/dev/null)"
-  echo "  input_suspend=$(cat /sys/class/power_supply/battery/input_suspend 2>/dev/null || echo -)  charge_control_limit=$(cat /sys/class/power_supply/battery/charge_control_limit 2>/dev/null || echo -)  csl=$(cat /sys/devices/platform/google,charger/charge_stop_level 2>/dev/null || echo -)"
+  _bt=$(cat $_PSB/temp 2>/dev/null); case "$_bt" in ''|*[!0-9-]*) _bt= ;; esac
+  _bl=$(cat $_PSB/capacity 2>/dev/null)
+  echo "  status=$(cat $_PSB/status 2>/dev/null || echo -) level=${_bl:--}$([ -n "$_bl" ] && echo %) temp=$([ -n "$_bt" ] && echo "$((_bt/10))C (raw $_bt, assumes deci-C)" || echo -) health=$(cat $_PSB/health 2>/dev/null || echo -)"
+  echo "  current_now=$(cat $_PSB/current_now 2>/dev/null) voltage_now=$(cat $_PSB/voltage_now 2>/dev/null) charge_type=$(cat $_PSB/charge_type 2>/dev/null)"
+  echo "  input_suspend=$(cat $_PSB/input_suspend 2>/dev/null || echo -)  charge_control_limit=$(cat $_PSB/charge_control_limit 2>/dev/null || echo -)  csl=$(cat /sys/devices/platform/google,charger/charge_stop_level 2>/dev/null || echo -)"
   echo "  switch=$(grep -m1 '^chargingSwitch=' $DD/config.txt 2>/dev/null)  caps=$(grep -m1 '^capacity=' $DD/config.txt 2>/dev/null)"
   echo
   # ============================ WHAT ACTUALLY HAPPENED ============================
@@ -709,7 +715,7 @@ grab acc-state.txt "switch ownership and learned facts (lock, last good switch, 
 if _want charging/units-sample.txt; then
   { echo "3 samples, 2s apart: every supply's current/input/online/present/voltage + battery status (unit and sign evidence)"
     for _us in 1 2 3; do
-      echo "-- $(date +%H:%M:%S 2>/dev/null) status=$(cat /sys/class/power_supply/battery/status 2>/dev/null)"
+      echo "-- $(date +%H:%M:%S 2>/dev/null) status=$(cat $_PSB/status 2>/dev/null)"
       for _un in /sys/class/power_supply/*/current_now /sys/class/power_supply/*/input_current_now /sys/class/power_supply/*/current_avg /sys/class/power_supply/*/online /sys/class/power_supply/*/present /sys/class/power_supply/*/voltage_now; do
         [ -r "$_un" ] && echo "${_un#/sys/class/power_supply/}=$(_tmo 2 cat "$_un" 2>/dev/null)"
       done
@@ -970,14 +976,14 @@ if $SAMPLE; then
   # through grep was no better (measured 12s vs 13s per 10 ticks); parsing it with the shell's own
   # `read` is 3s. battery/uevent carries every field; input_suspend is not a uevent property, so it
   # is read only where the file exists.
-  _SUPN=/sys/class/power_supply/battery/input_suspend; [ -f "$_SUPN" ] || _SUPN=
+  _SUPN=$_PSB/input_suspend; [ -f "$_SUPN" ] || _SUPN=
   { echo "${SAMPLE_SECS}s read-only sample (level status current voltage temp input_suspend):"
     i=0; while [ $i -lt "$SAMPLE_SECS" ]; do
       _L= _S= _I= _V= _T=
       while IFS== read -r _k _v; do case "$_k" in
         POWER_SUPPLY_CAPACITY) _L=$_v ;; POWER_SUPPLY_STATUS) _S=$_v ;; POWER_SUPPLY_CURRENT_NOW) _I=$_v ;;
         POWER_SUPPLY_VOLTAGE_NOW) _V=$_v ;; POWER_SUPPLY_TEMP) _T=$_v ;;
-      esac; done < /sys/class/power_supply/battery/uevent
+      esac; done < $_PSB/uevent
       echo "$(date +%H:%M:%S 2>/dev/null) L=$_L S=$_S I=$_I V=$_V T=$_T sup=${_SUPN:+$(cat $_SUPN 2>/dev/null)}"
       i=$((i+1)); sleep 1
     done; } > "$STAGE/charging/sample-${SAMPLE_SECS}s.txt"
