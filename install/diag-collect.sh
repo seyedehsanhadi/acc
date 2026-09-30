@@ -804,13 +804,15 @@ grab env/daemon-detail.txt "daemon process state (all PIDs=concurrency, stat=D=h
   # write risk. A bluejay bundle reported 3 PIDs for 1 daemon. Drop our own process group.
   # A subshell the daemon forks - every $(...) and ( ... ) - carries the same command line, so a
   # bundle taken mid-cycle listed the daemon twice (RMX3370: 28209 in both bundles, plus a
-  # different short-lived PID each time). A PID whose parent is also matched is that child.
+  # different short-lived PID each time). A PID whose parent is also matched is that child, and
+  # one that has already exited (no /proc status - A3 and Pixel 6a, test9) is not a daemon.
   _selfpg=$$; _accpids=""; _all=" $(pgrep -f accd.sh 2>/dev/null | tr "\n" " ")"
   for _p in $_all; do
     [ "$_p" = "$_selfpg" ] && continue
     case "$(tr "\0" " " < /proc/$_p/cmdline 2>/dev/null)" in *diag-collect*|*_MANIFEST*|*pgrep*) continue ;; esac
     _pp=$(sed -n "s/^PPid:[[:space:]]*//p" /proc/$_p/status 2>/dev/null)
-    case "$_all" in *" ${_pp:-x} "*) continue ;; esac
+    [ -n "$_pp" ] || continue
+    case "$_all" in *" $_pp "*) continue ;; esac
     _accpids="$_accpids $_p"; done
   echo "== accd processes (pid + cmdline; more than one = concurrent-write risk) =="
   if [ -n "${_accpids# }" ]; then for _p in $_accpids; do echo "$_p $(tr "\0" " " < /proc/$_p/cmdline 2>/dev/null)"; done
