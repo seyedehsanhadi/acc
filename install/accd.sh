@@ -2054,6 +2054,10 @@ if ! $_INIT; then
                 dsys_batt set status 4 >/dev/null 2>&1 || :
               fi
             fi
+            # One flight line per half. The loop never recorded, so a cooldown session showed up as
+            # "no flight record while plugged" (RMX3370: 14 min, read as a hung daemon) and left no
+            # data for the one period a cooldown report is about. Tagged so the halves are readable.
+            flight_rec cd-hold || :
             _cdHold=${cooldownRatio[1]:-${loopDelay[0]}}
             case "$_cdHold:$_cdT0" in
               *[!0-9:]*|:*|*:) ;;
@@ -2070,6 +2074,7 @@ if ! $_INIT; then
             _temp_hold || enable_charging
             if $_cdGone; then break; fi
             [ "$_cdFreeze" != true ] || dsys_batt set status 2 >/dev/null 2>&1 || :
+            flight_rec cd-charge || :
             # The `set ac 1` above is cosmetic (it stops the notification flickering while the
             # switch is toggled) but it also stops Android's battery updates, and a long
             # cooldown on a hot phone never leaves this loop -- so before rc20 the level stayed

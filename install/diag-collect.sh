@@ -367,6 +367,19 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
       _vn=$((_vn+1))
     fi
   ;; esac
+  # Oplus (Realme/OPPO/OnePlus) fast charge is run by its own chip, and the kernel logs why that chip
+  # stopped. The RMX3370 "fast charge gone, replug does not help" report was VOOC_NOTIFY_NORMAL_TEMP_FULL:
+  # the fast phase reached its voltage limit at 59%, the phone went to normal charging, and its thermal
+  # cool_down=5 capped that at 2A. Answering it took a full dmesg read by hand. Informational only: it
+  # does not count against "all clear", and it prints nothing on phones without these lines.
+  _V_von=$(dmesg 2>/dev/null | grep -o 'VOOC_NOTIFY_[A-Z_]*' | tail -1)
+  _V_vcd=$(dmesg 2>/dev/null | grep -o 'cool_down = [0-9]*' | tail -1 | tr -dc 0-9)
+  if [ -n "$_V_von" ]; then
+    case "$_V_von" in
+      *FULL) echo "  vendor   : fast-charge chip reported $_V_von -> the PHONE ended fast charging at its own voltage limit and switched to normal charging (a replug retries for a few seconds, then drops again). Normal behaviour, not ACC.${_V_vcd:+ Its thermal cool_down level is $_V_vcd.}" ;;
+      *) echo "  vendor   : fast-charge chip last reported $_V_von${_V_vcd:+, thermal cool_down level $_V_vcd} (see android/dmesg-full.txt)" ;;
+    esac
+  fi
   # Vendor battery authentication. On Xiaomi the kernel gates HIGH-VOLTAGE charging on a battery
   # check; fail it and the phone holds a 5V contract forever no matter what the charger offers, and
   # nothing in userspace can override that. It looks exactly like throttling, so it gets reported as
