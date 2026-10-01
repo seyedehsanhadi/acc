@@ -713,6 +713,12 @@ case "${1-}" in
       exit 2
     }
 
+    _hold=false
+    case ${capacity[3]-} in
+      ''|*[!0-9]*) ;;
+      *) [ "$cap" -ge "${capacity[3]}" ] || [ "${capacity[3]}" -gt 100 ] || { _hold=true; auto=true; };;
+    esac
+
     cp -f $config $TMPDIR/.acc-f-config
     config=$TMPDIR/.acc-f-config
     sed -i '/^:/d' $config
@@ -770,7 +776,7 @@ case "${1-}" in
     # read 88 - twice, on two separate one-time charges, reported as "it ignores the charging limit
     # afterwards". The firmware's own termination is the second, independent end-of-charge signal:
     # status=Full means this charge is over whatever the percentage says.
-    printf '\n%s\n' ':; command -v _reexec >/dev/null 2>&1 && { { command -v _ge_pause_cap_raw >/dev/null 2>&1 && _ge_pause_cap_raw; } || _ge_pause_cap || { command -v read_status >/dev/null 2>&1 && case "$(read_status 2>/dev/null)" in Full|full) true;; *) false;; esac; }; } && { rm -f $TMPDIR/.acc-f-config 2>/dev/null; _reexec; } || :' >> $config
+    $_hold || printf '\n%s\n' ':; command -v _reexec >/dev/null 2>&1 && { { command -v _ge_pause_cap_raw >/dev/null 2>&1 && _ge_pause_cap_raw; } || _ge_pause_cap || { command -v read_status >/dev/null 2>&1 && case "$(read_status 2>/dev/null)" in Full|full) true;; *) false;; esac; }; } && { rm -f $TMPDIR/.acc-f-config 2>/dev/null; _reexec; } || :' >> $config
 
     # Same _reexec routing as the hook above, and for the same reason: this fires INSIDE the daemon,
     # so a bare `exec $TMPDIR/accd` makes the daemon kill itself through release-lock. Guarding on
@@ -786,12 +792,12 @@ case "${1-}" in
     [ -z "${1-}" ] || "$TMPDIR/acca" "$config" "$@"
 
     print_charging_enabled_until ${cap}%
-    $auto || print_restart_accd
+    if $_hold; then print_hold_until_unplug; else $auto || print_restart_accd; fi
     ! ${verbose:-true} || {
-      notif "$(print_charging_enabled_until ${cap}%; $auto || print_restart_accd)"
+      notif "$(print_charging_enabled_until ${cap}%; if $_hold; then print_hold_until_unplug; else $auto || print_restart_accd; fi)"
       echo
     }
-    unset auto cap i
+    unset auto cap i _hold
     exec $TMPDIR/accd $config
   ;;
 

@@ -22,6 +22,11 @@ print_restart_accd() {
   echo "End it early with: acc -f 0   (or pass -a to end it when you unplug)."
 }
 
+print_hold_until_unplug() {
+  echo "That is below your charging limit, so ACC holds it until you unplug, then your limits apply again."
+  echo "End it early with: acc -f 0"
+}
+
 print_restarted() {
   echo "accd restarted"
 }
