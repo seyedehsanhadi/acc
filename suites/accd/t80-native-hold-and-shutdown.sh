@@ -104,7 +104,7 @@ else
 fi
 
 # ================= PART 2: low-battery shutdown =====================================================
-_SD=$(sed -n '/^  auto_shutdown() {/,/^  }/p' "$AD")
+_SD=$(sed -n '/^  _sd_unplugged() {/,/^  }/p;/^  auto_shutdown() {/,/^  }/p' "$AD")
 if [ -z "$_SD" ]; then
   no "auto_shutdown() does not exist - the shutdown check is still inline at the bottom of the loop, so the firmware-limit path can never reach it (the shipped bug)"
 else

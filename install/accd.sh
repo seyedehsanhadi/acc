@@ -549,6 +549,11 @@ if ! $_INIT; then
   }
 
 
+  _sd_unplugged() {
+    not_charging Discharging && return 0
+    ! online && not_charging
+  }
+
   auto_shutdown() {
     # rc23c: low-battery shutdown, as a function, because the firmware-limit path could not reach it.
     #
@@ -563,7 +568,7 @@ if ! $_INIT; then
     # The code did document the intent -- "Low-battery shutdown + thermal are handled by the
     # firmware/OS in this mode" -- but the thermal half of that was already wrong and rc23 fixed it
     # (t74/t75 pin it). This is the other half. Nothing about the logic changes; it moved.
-    if _uptime 900 && not_charging Discharging; then
+    if _uptime 900 && _sd_unplugged; then
       if [ ${capacity[0]} -ge 1 ]; then
         # warnings
         ! $shutdownWarnings || {
@@ -604,7 +609,7 @@ if ! $_INIT; then
               && _wlog "low-battery shutdown already fired this episode: leaving the phone on" || :
           else
             sleep ${loopDelay[1]}
-            ! not_charging Discharging || {
+            ! _sd_unplugged || {
               true > $dataDir/.sd-latched 2>/dev/null || :
               sync 2>/dev/null || :
               shutdown
