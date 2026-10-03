@@ -517,7 +517,7 @@ if ! $_INIT; then
     # the short cadence so the discharge-side shutdown is never delayed. _nap_idle breaks within
     # ~1s of a plug-in or a config edit, so resume and live edits are unaffected.
     if ! present && { ! _le_shutdown_cap || [ "${capacity[0]:-0}" -lt 1 ] 2>/dev/null; }; then
-      _nap_idle ${idleDelay:-600}
+      _nap_idle $(_sd_nap)
     elif present 2>/dev/null && _gt_resume_cap 2>/dev/null && [ ! -f $TMPDIR/.minCapMax ]; then
       # rc23c: plugged and holding ABOVE the resume level is the overnight-on-charger state, and it
       # reached the firmware-limit path no more than the deep nap did. rc19 added _nap_hold for
@@ -552,6 +552,15 @@ if ! $_INIT; then
   _sd_unplugged() {
     not_charging Discharging && return 0
     ! online && not_charging
+  }
+
+  _sd_nap() {
+    case ${capacity[0]-} in ''|*[!0-9]*) echo ${idleDelay:-600}; return 0;; esac
+    if [ ${capacity[0]} -ge 1 ] && [ ${capacity[0]} -le 100 ] && [ $(batt_cap) -le $(( ${capacity[0]} + 3 )) ]; then
+      echo 60
+    else
+      echo ${idleDelay:-600}
+    fi
   }
 
   auto_shutdown() {
@@ -2441,7 +2450,7 @@ if ! $_INIT; then
         # the 120s deep nap. _nap_idle's present check now breaks it in ~1s, but entering it
         # every loop churns the CPU; present here keeps a plugged device on the clean short nap.
         if ! present && { ! _le_shutdown_cap || [ "${capacity[0]:-0}" -lt 1 ] 2>/dev/null; }; then
-          _nap_idle ${idleDelay:-600}
+          _nap_idle $(_sd_nap)
         elif present 2>/dev/null && _gt_resume_cap 2>/dev/null && [ ! -f $TMPDIR/.minCapMax ]; then
           # rc19 (standby): plugged and holding ABOVE the resume level = the overnight-on-
           # charger state. Nothing needs the 9s cadence until the level drifts down to
