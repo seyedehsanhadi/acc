@@ -386,6 +386,18 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
       *) echo "  vendor   : fast-charge chip last reported $_V_von${_V_vcd:+, thermal cool_down level $_V_vcd} (see android/dmesg-full.txt)" ;;
     esac
   fi
+  _V_cdn=
+  for _n in /sys/class/oplus_chg/battery/cool_down /sys/devices/virtual/oplus_chg/battery/cool_down; do
+    [ -f "$_n" ] && { _V_cdn=$_n; break; }
+  done
+  if [ -n "$_V_cdn" ]; then
+    _V_fcg=off
+    if [ -f "$DD/.fcguard-off" ] || [ -f "$T/.fcguard-off" ]; then _V_fcg=on; fi
+    _V_thn=$(grep -c 'cooldown throttle' "$T/.write-ledger" 2>/dev/null)
+    _V_thl=$(grep 'cooldown throttle' "$T/.write-ledger" 2>/dev/null | tail -1)
+    _V_thf=$([ -f "$T/.cdthr-bad" ] && echo ' (fell back to the pause cycle on this plug)')
+    echo "  cooldown : cool_down now=$(cat "$_V_cdn" 2>/dev/null) | cooldown during fast charge=$_V_fcg | ACC throttle events this boot=${_V_thn:-0}${_V_thf}${_V_thl:+ | last: $_V_thl}"
+  fi
   # Vendor battery authentication. On Xiaomi the kernel gates HIGH-VOLTAGE charging on a battery
   # check; fail it and the phone holds a 5V contract forever no matter what the charger offers, and
   # nothing in userspace can override that. It looks exactly like throttling, so it gets reported as

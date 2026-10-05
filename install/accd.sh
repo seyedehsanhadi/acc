@@ -723,6 +723,7 @@ if ! $_INIT; then
     [ -n "$1" ] && exitCode=$1
     echo "$(date +%s) $(date +%F_%T) exit pid=$$ code=$exitCode" >> $dataDir/logs/daemon-events.log 2>/dev/null || :
     [ -n "$2" ] && print "$2"
+    command -v _cdthr_release >/dev/null 2>&1 && _cdthr_release || :
     $persistLog || exec > /dev/null 2>&1
     # rc19: reset Android's battery overrides only if something actually set them (marker),
     # instead of unconditionally. rc20 CRITICAL: the marker is .dsys-override, written by
@@ -1264,7 +1265,8 @@ if ! $_INIT; then
       _pgLast=$_pgNow
 
       if ! present 2>/dev/null; then
-        rm -f $TMPDIR/.hvcontract 2>/dev/null || :
+        rm -f $TMPDIR/.hvcontract $TMPDIR/.cdthr-bad 2>/dev/null || :
+        _cdthr_release
         # rc23e: the collapse-recovery budget is per PLUG, exactly like the latch it relieves. Cleared
         # here so a genuine collapse on a later plug can still be repaired, and so the zero-run counter
         # never carries across a cable event.
@@ -2032,6 +2034,8 @@ if ! $_INIT; then
           # still fires; only the comfort throttle is skipped, and the user is told once a day.
           # $TMPDIR/.fcguard-off disables it live, no reflash; $dataDir/.fcguard-off keeps it off across
           # reboots for a user who prefers the cooldown cycle over a fast charge (hot-climate RMX3370).
+          if $cooldown && _cdthr_cycle; then continue; fi
+
           if $cooldown && fast_session; then
             warn_once_per fcguard 86400 "ACC: skipped the cooldown cycle while fast charge is active - toggling would drop it to slow USB until you replug. (To cool down anyway and accept slow charging: create $dataDir/.fcguard-off)"
             cooldown=false
@@ -2173,6 +2177,7 @@ if ! $_INIT; then
             sleep ${cooldownRatio[0]:-${loopDelay[0]}}
           fi
         done
+        _cdthr_release
 
         # CRITICAL, and now the ONLY un-freeze: the cooldown cycle calls `dsys_batt set ac 1`
         # to keep Android showing "charging" while it toggles the switch, which stops Android's
@@ -2513,6 +2518,79 @@ if ! $_INIT; then
     set -x
   }
 
+
+  _cdthr_live() {
+    local v=
+    { read -r v < /sys/class/oplus_chg/battery/voocchg_ing; } 2>/dev/null || :
+    [ "$v" = 1 ] && return 0
+    v=; { read -r v < /sys/class/power_supply/usb/voltage_now; } 2>/dev/null || :
+    case "${v:-x}" in ''|*[!0-9]*) return 1;; esac
+    [ "$v" -ge 7000000 ]
+  }
+
+  _cdthr_rank() {
+    case "$1" in 0) echo 0;; [1-7]) echo $(( 8 - $1 ));; *) echo 99;; esac
+  }
+
+  _cdthr_release() {
+    local v=
+    [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrN:-}" ] || { _cdthrSet=0; _cdthrT=; return 0; }
+    { read -r v < "$_cdthrN"; } 2>/dev/null || :
+    if [ "$v" = "$_cdthrSet" ]; then
+      echo 0 > "$_cdthrN" 2>/dev/null || :
+      command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle released: cool_down <- 0 (was $v)" || :
+    fi
+    _cdthrSet=0; _cdthrT=
+    return 0
+  }
+
+  _cdthr_cycle() {
+    local n v t want left
+    if [ -z "${_cdthrN+x}" ]; then
+      _cdthrN=
+      for n in /sys/class/oplus_chg/battery/cool_down /sys/devices/virtual/oplus_chg/battery/cool_down; do
+        [ -f "$n" ] && [ -w "$n" ] && { _cdthrN=$n; break; }
+      done
+    fi
+    [ -n "$_cdthrN" ] && [ ! -f $TMPDIR/.cdthr-bad ] || return 1
+    [ -f $TMPDIR/.fcguard-off ] || [ -f $dataDir/.fcguard-off ] || return 1
+    _cdthr_live || { _cdthr_release; return 1; }
+    t=$(temp_now)
+    case "${t:-x}" in ''|*[!0-9-]*) return 1;; esac
+    _lt_pause_cap && [ "$t" -lt $(( ${temperature[1]} * 10 )) ] || { _cdthr_release; return 1; }
+    want=${_cdthrSet:-0}
+    if [ "$want" = 0 ]; then
+      want=3
+    elif [ -n "${_cdthrT:-}" ] && [ "$t" -ge "$_cdthrT" ]; then
+      want=1
+    fi
+    v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
+    if [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ]; then
+      echo "$want" > "$_cdthrN" 2>/dev/null || return 1
+      v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
+      [ "$v" = "$want" ] || { true > $TMPDIR/.cdthr-bad; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down did not accept $want (reads $v) - using the switch cycle for this plug" || :; return 1; }
+      command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down <- $want at $((t / 10)).$((t % 10))C (fast charge kept on)" || :
+      _cdthrSet=$want
+      sleep 5
+      if ! _cdthr_live; then
+        echo 0 > "$_cdthrN" 2>/dev/null || :
+        _cdthrSet=0; _cdthrT=
+        true > $TMPDIR/.cdthr-bad 2>/dev/null || :
+        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle ended the fast-charge session - released, using the switch cycle for this plug" || :
+        return 1
+      fi
+    fi
+    _cdthrT=$t
+    flight_rec cd-thr || :
+    left=$(( ${cooldownRatio[0]:-60} + ${cooldownRatio[1]:-30} ))
+    case "$left" in ''|*[!0-9]*) left=90;; esac
+    while [ "$left" -gt 0 ]; do
+      present 2>/dev/null || { _cdthr_release; return 0; }
+      _cdthr_live || return 0
+      sleep 3; left=$(( left - 3 ))
+    done
+    return 0
+  }
 
   fast_session() {
     # rc20-alpha: is a PROPRIETARY fast-charge session live right now (VOOC/SuperDart, Xiaomi
