@@ -91,6 +91,8 @@ case "${_n:-0}" in ''|*[!0-9]*) _n=0;; esac
 # set a scalar and stub the two predicates by return code.
 _case(){ # _case <label> <present-rc> <le-rc> <cap0> <idleDelay> <expect>
   _out=$( ( eval "$(sed -n '/^ *_nap_native() *{/,/^  }/p' "$AD")"
+            eval "$(sed -n '/^ *_sd_nap() *{/,/^  }/p' "$AD")"
+            batt_cap(){ echo 50; }
             eval "present(){ return $2; }"
             eval "_le_shutdown_cap(){ return $3; }"
             capacity=$4
@@ -118,16 +120,24 @@ _case "unplugged at the shutdown level keeps the short nap so shutdown is not de
 _case "shutdown_capacity disabled still takes the deep nap" 1 0 0 120 DEEP
 
 # the configured idleDelay is what gets used, not a hardcoded constant
-_out=$( ( eval "$(sed -n '/^ *_nap_native() *{/,/^  }/p' "$AD")"
+_deep(){ ( eval "$(sed -n '/^ *_nap_native() *{/,/^  }/p' "$AD")"
+          eval "$(sed -n '/^ *_sd_nap() *{/,/^  }/p' "$AD")"
+          eval "batt_cap(){ echo $1; }"
           present(){ return 1; }
           _le_shutdown_cap(){ return 1; }
           capacity=5; loopDelay=9; idleDelay=300
           _nap_idle(){ echo "DEEP:${1:-}"; }
           _nap(){ echo "SHORT:${1:-}"; }
-          _nap_native ) 2>/dev/null )
+          _nap_native ) 2>/dev/null; }
+_out=$(_deep 50)
 case "$_out" in
   DEEP:300*) ok "the deep nap honours the configured idleDelay" ;;
   *)         no "idleDelay=300 was not passed through: [${_out:-empty}]" ;;
+esac
+_out=$(_deep 8)
+case "$_out" in
+  DEEP:60*) ok "within 3% of shutdown_capacity the deep nap shortens to 60s" ;;
+  *)        no "near shutdown_capacity the nap was not shortened to 60s: [${_out:-empty}]" ;;
 esac
 
 # ---- 9: the whole file still parses --------------------------------------------------------------------

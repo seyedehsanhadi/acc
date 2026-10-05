@@ -2969,6 +2969,24 @@ if ! $_INIT; then
   }
 
 
+  _native_standby_stuck() {
+    local g=${ACC_GV_DIR:-$TMPDIR/.debugfs/gvotables} l chg=0 off=0
+    if [ "${_nssOk:-}" != 1 ]; then
+      [ "${_nssOk:-}" = 0 ] && return 1
+      [ -r "$g/MSC_CHG_DISABLE/status" ] || msc_fcc_init >/dev/null 2>&1 || :
+      if [ -r "$g/MSC_CHG_DISABLE/status" ] && [ -r "$g/CHARGER_MODE/status" ]; then _nssOk=1; else _nssOk=0; return 1; fi
+    fi
+    while IFS= read -r l; do
+      case "$l" in *' msc_chg en=1 '*) chg=1;; esac
+    done < "$g/MSC_CHG_DISABLE/status" 2>/dev/null || :
+    [ $chg = 1 ] || return 1
+    while IFS= read -r l; do
+      case "$l" in *'current='*' v=0 '*|*'current='*' v=0') off=1;; esac
+    done < "$g/CHARGER_MODE/status" 2>/dev/null || :
+    [ $off = 1 ]
+  }
+
+
   native_unlatch() {
     # rc23 (stable.6.2): the Tensor google,charger driver LATCHES "stopped" once
     # charge_stop_level is reached and does NOT reliably re-arm at charge_start_level
@@ -2990,7 +3008,7 @@ if ! $_INIT; then
     # rc24: $freshPlugOnline is computed once per loop by the online-derived plug-transition
     # tracker -- native_unlatch keeps rc23's exact edge, not the present-derived one B1 added for
     # generic_rearm, so a loop that already saw present=1/online=0 does not shrink this window.
-    online || return 0
+    online || { _nssTries=0; return 0; }
     # rc21: skip entirely when the firmware nodes are on the crash blacklist. These two writes are
     # raw echoes, so like sync_native_limit they never pass through write() and never saw the list.
     # A release is normally exempt (a cut is what strands a phone, not a release), but this is not a
@@ -3060,6 +3078,18 @@ if ! $_INIT; then
     # seven "charge_start_level <- 100 (was 34)" entries inside forty seconds while a millivolt
     # pause was in force. Two latches, one rule: if either says hold, this must not pulse.
     [ "${_nvHeld:-0}" != 1 ] || return 0
+    if [ "${_nssTries:-0}" -lt 3 ] && _native_standby_stuck && _le_pause_cap; then
+      _nssTries=$(( ${_nssTries:-0} + 1 ))
+      command -v _wlog >/dev/null 2>&1 \
+        && _wlog "native hold stuck in standby after plug-in (charger input off, running on the battery) - re-arming ($_nssTries/3)" || :
+      chmod 0644 $gcsl $gcst 2>/dev/null || :
+      echo 100 > $gcsl 2>/dev/null || :
+      echo 99 > $gcst 2>/dev/null || :
+      local _nsw=0
+      while [ $_nsw -lt ${loopDelay[0]:-10} ] && _native_standby_stuck; do sleep 1; _nsw=$((_nsw + 1)); done
+      sync_native_limit
+      return 0
+    fi
     if { $freshPlugOnline && _lt_pause_cap; } || _le_resume_cap; then
       [ "$(read_status)" = Charging ] && return 0 || :
       # rc(6.4-rc2): stop=100 ALONE re-arms the Tensor FET only SLOWLY (1-3 min via the
