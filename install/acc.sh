@@ -716,7 +716,9 @@ case "${1-}" in
     _hold=false
     case ${capacity[3]-} in
       ''|*[!0-9]*) ;;
-      *) [ "$cap" -ge "${capacity[3]}" ] || [ "${capacity[3]}" -gt 100 ] || { _hold=true; auto=true; };;
+      # Only a percent profile at/below the target is safe to restore at the target.
+      # A voltage profile can still request charging at that percentage.
+      *) if [ "${capacity[3]}" -gt 100 ] || [ "$cap" -lt "${capacity[3]}" ]; then _hold=true; auto=true; fi;;
     esac
 
     cp -f $config $TMPDIR/.acc-f-config
@@ -782,7 +784,7 @@ case "${1-}" in
     # so a bare `exec $TMPDIR/accd` makes the daemon kill itself through release-lock. Guarding on
     # _reexec (defined only in accd.sh) also replaces the older reliance on acca.sh stubbing online()
     # to a no-op, so the hook is inert in a front-end whether or not that stub is present.
-    ! $auto || printf '\n%s\n' ':; command -v _reexec >/dev/null 2>&1 && ! online && { rm -f $TMPDIR/.acc-f-config 2>/dev/null; _reexec; } || :' >> $config
+    ! $auto || printf '\n%s\n' ':; command -v _reexec >/dev/null 2>&1 && _charge_once_unplugged && { rm -f $TMPDIR/.acc-f-config 2>/dev/null; _reexec; } || :' >> $config
     # rc21 SECURITY: was `eval $TMPDIR/acca $config "$@"`. The pass-through options of
     # `acc -f 90 -s mcc=500` are already separate words by the time they reach here, so eval
     # bought nothing and handed the caller's argument to the shell: `acc -f '$(cmd)'` ran cmd

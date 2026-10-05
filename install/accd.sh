@@ -49,6 +49,30 @@ esac
 if ! $_INIT; then
 
 
+  _charge_once_unplugged() {
+    local i= v= seen=false
+    # online=0 can be our own input cut. Remember only physical presence nodes
+    # observed attached during this session; an idle wireless node proves nothing.
+    if present; then
+      for i in ${_presentF:-}; do
+        # Samsung's wireless receiver can stay present after unplug; it is not transition evidence.
+        [ "$i" != wireless/present ] || [ ! -f battery/batt_slate_mode ] || continue
+        v=; { read -r v < "$i"; } 2>/dev/null || :
+        [ "$v" = 1 ] || continue
+        case " ${_oncePresentF:-} " in *" $i "*) ;; *) _oncePresentF="${_oncePresentF:-} $i";; esac
+      done
+      return 1
+    fi
+    for i in ${_oncePresentF:-}; do
+      v=; { read -r v < "$i"; } 2>/dev/null || :
+      [ "$v" = 0 ] || return 1
+      seen=true
+    done
+    # Without physical evidence, keep the requested target. Cancel/restart still works.
+    $seen
+  }
+
+
   _ge_cooldown_cap() {
     case ${capacity[1]-} in ''|*[!0-9]*) return 1;; esac
     # Same domain rule the pause and resume comparators enforce, which this one never got: a

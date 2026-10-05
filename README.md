@@ -949,9 +949,11 @@ Options
       acc -f 90 -a (the -a (auto) tries to restart accd automatically shortly after the charger is unplugged; not supported by all devices)
       acc -f 0 (cancel a one-time charge and go back to your configured limits)
 
-    A one-time charge ends when the target is reached, when the firmware reports the battery full,
-    on reboot, or with acc -f 0. It ALSO ends if accd restarts -- and changing any setting restarts
-    accd -- so avoid touching settings mid-charge if you want the one-time target to hold.
+    Below a percent profile limit, or with a voltage profile, the target is held until a physical
+    unplug is detected. Without a reliable plug sensor, use acc -f 0 to restore your profile.
+    Other one-time charges end at the target or when the firmware reports the battery full.
+    All one-time charges end on reboot, with acc -f 0, or if accd restarts. Changing a setting
+    restarts accd, so avoid touching settings mid-charge if you want the one-time target to hold.
 
   -F|--flash ["zip_file"]   Flash any zip files whose update-binary is a shell script
     e.g.,
