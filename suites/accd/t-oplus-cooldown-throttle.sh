@@ -37,7 +37,7 @@ run() {
     present() { return 0; }
     _wlog() { echo "$*" >> "$W/log"; }
     flight_rec() { :; }
-    sleep() { :; }
+    sleep() { [ -z "${ROMW:-}" ] || echo "$ROMW" > "$W/cd"; }
     eval "$FNS"
     _cdthr_live() { if [ "$(cat "$W/cd")" != "$_node0" ]; then [ "$_livepost" = 1 ]; else [ "$_live" = 1 ]; fi; }
     i=0; r=
@@ -72,6 +72,15 @@ case "$r" in "rc=1 set=0 node=0 bad=no") ok "cooldown-during-fast-charge option 
 
 r=$(run 0 1 1 "390" above 1)
 case "$r" in "rc=1 set=0 node=0 bad=no") ok "at or above the pause level: nothing is written";; *) no "above pause: $r";; esac
+
+r=$(ROMW=5 run 0 1 1 "385" below 1)
+case "$r" in "rc=0 set=3 node=3 bad=no") ok "the phone resetting cool_down to 5 mid-cycle is overridden back to 3";; *) no "ROM override during the wait: $r";; esac
+
+r=$(ROMW=0 run 0 1 1 "385" below 1)
+case "$r" in "rc=0 set=3 node=3 bad=no") ok "the phone clearing cool_down to 0 mid-cycle is overridden back to 3";; *) no "ROM clear during the wait: $r";; esac
+
+r=$(ROMW=1 run 0 1 1 "385" below 1)
+case "$r" in "rc=0 set=3 node=1 bad=no") ok "a stronger level the phone sets mid-cycle is kept";; *) no "ROM stronger during the wait: $r";; esac
 
 rel() {
   echo "$1" > "$W/cd"

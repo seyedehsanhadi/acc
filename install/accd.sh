@@ -2545,7 +2545,7 @@ if ! $_INIT; then
   }
 
   _cdthr_cycle() {
-    local n v t want left
+    local n v t want left r=
     if [ -z "${_cdthrN+x}" ]; then
       _cdthrN=
       for n in /sys/class/oplus_chg/battery/cool_down /sys/devices/virtual/oplus_chg/battery/cool_down; do
@@ -2588,6 +2588,11 @@ if ! $_INIT; then
       present 2>/dev/null || { _cdthr_release; return 0; }
       _cdthr_live || return 0
       sleep 3; left=$(( left - 3 ))
+      v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
+      if [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ] && echo "$want" > "$_cdthrN" 2>/dev/null; then
+        [ -n "$r" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v, restored $want" || :; }
+        r=1; _cdthrSet=$want
+      fi
     done
     return 0
   }
