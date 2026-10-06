@@ -2536,11 +2536,14 @@ if ! $_INIT; then
   }
 
   _fs_watch() {
-    local now k n w g
-    present 2>/dev/null || { _fsT=; _fsD=; return 0; }
+    local now k n w g l=
+    present 2>/dev/null || { _fsT=; _fsD=; _fsWasHv=; return 0; }
     now=$(date +%s)
     if ${chDisabledByAcc:-false}; then _fsP=$now; _fsD=; return 0; fi
-    if _fs_live; then
+    if _fs_hv; then _fsWasHv=1; l=1
+    elif [ -z "${_fsWasHv-}" ] && _fs_live; then l=1
+    fi
+    if [ -n "$l" ]; then
       [ -z "${_fsD-}" ] || _wlog "fast charge dipped for $(( now - _fsD )) s and came back"
       _fsT=$now; _fsD=
       return 0
@@ -2550,9 +2553,10 @@ if ! $_INIT; then
     g=6
     [ -n "${_fsP-}" ] && [ $(( now - _fsP )) -lt 60 ] && g=30
     [ $(( now - _fsD )) -ge $g ] || return 0
-    w=$(( _fsT - 10 )); _fsT=; _fsD=
+    w=$(( _fsT - 10 )); _fsT=; _fsD=; _fsWasHv=
     mkdir -p $dataDir/logs 2>/dev/null || :
-    dmesg 2>/dev/null | tail -n 400 > $dataDir/logs/fs-drop-dmesg.txt 2>/dev/null || :
+    { for n in ${_vbusF:-usb/voltage_now} ${_fcNodes:-}; do echo "$n=$(cat $n 2>/dev/null)"; done
+      dmesg 2>/dev/null | tail -n 400; } > $dataDir/logs/fs-drop-dmesg.txt 2>/dev/null || :
     if [ $(( now - w )) -gt 130 ]; then
       _wlog "fast charge dropped; last seen live $(( now - w - 10 )) s ago, too long to name a cause"
       return 0
@@ -2702,6 +2706,21 @@ if ! $_INIT; then
     _fs_live
   }
 
+  _fs_hv() {
+    local _n= _fcv=
+    for _n in ${_vbusF:-usb/voltage_now}; do
+      _fcv=
+      { read -r _fcv < "$_n"; } 2>/dev/null || :
+      if [ "${_fcv:-x}" != x ]; then
+        case "$_fcv" in
+          ''|*[!0-9]*) : ;;
+          *) if [ "$(_mv "$_fcv")" -ge "${hvLostMv:-6000}" ] 2>/dev/null; then return 0; fi ;;
+        esac
+      fi
+    done
+    return 1
+  }
+
   _fs_live() {
     local _n= _v= _fcv=
 
@@ -2725,21 +2744,7 @@ if ! $_INIT; then
     #
     # Read-only, one builtin read, no fork. Deliberately BEFORE the vendor loop so it works on the
     # phones that have no vendor node at all - which is most of them.
-    for _n in ${_vbusF:-usb/voltage_now}; do
-      _fcv=
-      { read -r _fcv < "$_n"; } 2>/dev/null || :
-      # `if`, not `[ ... ] && return 0`. accd runs under set -e, where a case arm ending in a
-      # FAILED test exits non-zero and takes the whole daemon down with it. Every other branch in
-      # this function uses case for exactly that reason. Written the short way, this killed accd on
-      # any phone whose supply was below 6V - which is every unplugged phone, and every 5V charger.
-      # Caught on a Mi A3: the daemon died mid-run and the phone charged on with no limit enforced.
-      if [ "${_fcv:-x}" != x ]; then
-        case "$_fcv" in
-          ''|*[!0-9]*) : ;;
-          *) if [ "$(_mv "$_fcv")" -ge "${hvLostMv:-6000}" ] 2>/dev/null; then return 0; fi ;;
-        esac
-      fi
-    done
+    _fs_hv && return 0
 
     for _n in ${_fcNodes:-}; do
       _v=

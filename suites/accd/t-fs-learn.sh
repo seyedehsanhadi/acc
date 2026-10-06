@@ -23,6 +23,7 @@ rm -rf $W; mkdir -p $W/t $W/d/logs
   echo "TMPDIR=$W/t; dataDir=$W/d; W=$W; cdthrSettle=0"
   echo 'date(){ case "$1" in +%s) cat $W/now;; *) command date "$@";; esac; }'
   echo 'present(){ [ ! -f $W/unplugged ]; }'
+  echo '_fs_hv(){ [ -f $W/live ]; }'
   echo '_fs_live(){ [ -f $W/live ]; }'
   echo '_cdthr_live(){ [ -f $W/live ]; }'
   echo 'warn_once_per(){ :; }'

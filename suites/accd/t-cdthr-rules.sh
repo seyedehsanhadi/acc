@@ -28,6 +28,7 @@ rm -rf $W; mkdir -p $W/t $W/d/logs
   echo 'sleep(){ echo $(( $(cat $W/now) + ${1%.*} )) > $W/now; [ -f $W/seq ] && _seq_tick; :; }'
   echo '_seq_tick(){ s=$(sed -n 1p $W/seq); sed -i 1d $W/seq 2>/dev/null; case "$s" in 1) touch $W/live;; 0) rm -f $W/live;; esac; }'
   echo 'present(){ [ ! -f $W/unplugged ]; }'
+  echo '_fs_hv(){ [ -f $W/live ] && [ ! -f $W/nodeonly ]; }'
   echo '_fs_live(){ [ -f $W/live ]; }'
   echo '_cdthr_live(){ [ -f $W/live ]; }'
   echo 'temp_now(){ cat $W/temp; }'
@@ -99,5 +100,17 @@ echo 1010 > $W/now; _fs_watch; echo 1020 > $W/now; _fs_watch
 grep -q "fast charge dropped" $L && no "renegotiation after an ACC pause called a drop at 10 s" || ok "after an ACC pause the charger gets 30 s to renegotiate"
 echo 1045 > $W/now; _fs_watch
 grep -q "fast charge dropped" $L && ok "still dead 35 s after the pause: a drop" || no "a session lost across a pause was never reported"
+
+reset; _fsT=; _fsD=; _fsP=; _fsWasHv=
+_fs_watch; touch $W/nodeonly; echo 1003 > $W/now; _fs_watch; echo 1010 > $W/now; _fs_watch
+grep -q "fast charge dropped" $L && ok "8.4 V fell to 4.8 V while a vendor node still read non-zero: a drop" || no "a vendor node hid the loss of the high-voltage contract"
+rm -f $W/nodeonly
+
+reset; _fsT=; _fsD=; _fsP=; _fsWasHv=; touch $W/nodeonly
+_fs_watch; echo 1003 > $W/now; _fs_watch; echo 1010 > $W/now; _fs_watch
+grep -q "fast charge dropped" $L && no "a 5 V session the vendor node calls live was reported as dropped" || ok "a 5 V fast session (vendor node only) stays live"
+rm -f $W/live; echo 1013 > $W/now; _fs_watch; echo 1020 > $W/now; _fs_watch
+grep -q "fast charge dropped" $L && ok "the vendor node going to 0 ends a 5 V session" || no "end of a 5 V session missed"
+rm -f $W/nodeonly
 
 fin
