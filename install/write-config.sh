@@ -147,7 +147,9 @@ s="${charging_switch-${s-${chargingSwitch[@]}}}"
 sc=${shutdown_capacity-${sc-${capacity[0]}}}
 st=${shutdown_temp-${st-${temperature[3]}}}
 tl="${temp_level-${tl-$tempLevel}}"
-ur=${ui_refresh-${ur-${uiRefresh:-60}}}
+_urSet=${ui_refresh+1}${ur+1}
+ur=${ui_refresh-${ur-${uiRefresh:-0}}}
+case ${configVerCode-} in ''|*[!0-9]*) ;; *) [ -z "$_urSet" ] && [ "$configVerCode" -lt 202505394 ] && [ "$ur" = 60 ] && ur=0;; esac
 vf=${volt_factor-${vf-$voltFactor}}
 
 
@@ -386,13 +388,12 @@ case $vf in ''|1000|1000000) :;; *) vf=;; esac
 case $iaf in ''|1000|1000000) :;; *) iaf=;; esac
 case $tf in ''|1|10|1000) :;; *) tf=;; esac
 case ${tl-} in *[!0-9]*|'') tl=0;; esac           # temp_level: integer %, default 0
-# ui_refresh: seconds between idle state.json publishes, or 0 to publish on change only. Garbage
-# falls back to the 30s default rather than to 0, because 0 is a real setting here (heartbeat off)
-# and a typo must not silently switch the meter to change-only. Floor at 5: below that the publish
-# costs more than the interval on a slow phone, and the change-driven path already covers anything
-# faster. No ceiling -- a very large value is just "off" spelled differently, which is harmless.
-case ${ur-} in *[!0-9]*|'') ur=60;; esac
-[ "${ur:-60}" = 0 ] || [ "${ur:-60}" -ge 5 ] 2>/dev/null || ur=5
+# ui_refresh: seconds between idle state.json publishes, or 0 (the default) to publish on change
+# only. Every reader (acc -j, acca --state, AccA's dashboard and meter) rebuilds the file on demand,
+# so the idle heartbeat only cost wakeups: on a Pixel 4 XL holding at FCC 0 each publish was paid
+# from the battery, ~36 mA averaged. Garbage falls back to the default. Floor at 5.
+case ${ur-} in *[!0-9]*|'') ur=0;; esac
+[ "${ur:-0}" = 0 ] || [ "${ur:-0}" -ge 5 ] 2>/dev/null || ur=5
 # cooldown_current: null, plain mA, or a percentage (mA%). Validate the numeric part;
 # blank anything else so set_ch_curr / set_temp_level never choke on garbage.
 case ${cdc-} in

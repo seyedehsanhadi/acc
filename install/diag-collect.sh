@@ -720,6 +720,7 @@ _acd=$(ls -t $T/accd-*.log 2>/dev/null | head -1); [ -n "$_acd" ] && tailcpf acc
 _acl=$(ls -t $T/acc-*.log 2>/dev/null | grep -v '/accd-' | head -1); [ -n "$_acl" ] && tailcpf acc-logs/acc-cli-trace-tail.txt "acc CLI trace (recent) - where a failed acc -s is recorded" "$_acl" 1500
 grab acc-logs/schedules.txt "scheduled profiles: what fired today, what it ran, and any failed attempts" sh -c 'echo "== now: $(date +%H:%M:%S) =="; if [ -d '"$T"'/schedules ]; then for s in '"$T"'/schedules/*; do [ -e "$s" ] || continue; echo "-- ${s##*/} --"; cat "$s" 2>/dev/null; done; else echo "(no schedules directory - nothing has fired since boot)"; fi; echo "== at lines in the config =="; grep -n "^:" "'"$DD"'/config.txt" 2>/dev/null || echo "(none)"' 
 cpf acc-logs/write-ledger.txt "write-ledger (tmpfs)" "$T/.write-ledger"
+[ -x "$T/acca" ] && timeout 20 "$T/acca" -j > /dev/null 2>&1 || :
 cpf state.json  "daemon state snapshot" "$T/state.json"
 cpf acc-logs/daemon-events.log "daemon starts, exits (code) and stop requests (who asked)" "$DD/logs/daemon-events.log"
 grab acc-state.txt "switch ownership and learned facts (lock, last good switch, unit, blacklists, -d marker)" sh -c 'for f in '"$DD"'/.user-locked '"$DD"'/.last-good-switch '"$DD"'/.current-unit '"$DD"'/.rediscover '"$DD"'/.rekick-off '"$DD"'/.no-probe '"$T"'/.d-stopped '"$T"'/.sw-blacklist '"$T"'/.acc-f-config '"$T"'/.hvcontract '"$T"'/.dpol; do if [ -e "$f" ]; then echo "== ${f##*/}: $(head -c 300 "$f" 2>/dev/null | tr "

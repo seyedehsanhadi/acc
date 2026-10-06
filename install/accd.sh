@@ -1192,8 +1192,8 @@ if ! $_INIT; then
       # and most of the daemon's idle cost is now the loop itself rather than the publish. Raising
       # this is still free in correctness terms -- state.json is display-only -- but it is not the
       # lever it used to be, and the settings labels no longer promise a fraction it cannot deliver.
-      _uiR=${uiRefresh:-60}
-      case $_uiR in ""|*[!0-9]*) _uiR=60;; esac
+      _uiR=${uiRefresh:-0}
+      case $_uiR in ""|*[!0-9]*) _uiR=0;; esac
       if { [ "$_uiR" != 0 ] && [ $(( SECONDS - ${_wsAt:-0} )) -ge "$_uiR" ]; } \
       || { [ "$_wsLvl|$_wsSt" != "${_wsLast-}" ] && [ $(( SECONDS - ${_wsAt:-0} )) -ge 5 ]; }; then
         _wsLast="$_wsLvl|$_wsSt"
