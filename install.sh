@@ -769,6 +769,11 @@ for _i in 1 2 3 4 5 6 7 8 9 10; do
   else
     if pgrep -f "/data/adb/$domain/$id/${id}d.sh" >/dev/null 2>&1; then _acc_up=true; break; fi
   fi
+  [ $_i = 10 ] && [ -z "${_acc_retry-}" ] && command -v start-stop-daemon >/dev/null 2>&1 && {
+    _acc_retry=1
+    echo "install: daemon not up after 10 s; retrying service.sh --init" >> $data_dir/logs/install.log 2>/dev/null || :
+    /data/adb/$domain/$id/service.sh --init >/dev/null 2>&1 && { _acc_up=true; break; }
+  }
   sleep 1
 done
 if $_acc_up; then

@@ -45,6 +45,12 @@ export dataDir domain execDir id TMPDIR
 # archiver outlived the boot. An undeferrable SIGKILL 3s later closes it on every device.
 [ -f $execDir/reboot-archive.sh ] && ( timeout -k 3 8 sh $execDir/reboot-archive.sh >/dev/null 2>&1 & ) 2>/dev/null || :
 [ ".$1" = .-x ] && touch $dataDir/disable
+_svcup() { pgrep -f "$execDir/${id}d.sh" >/dev/null 2>&1 && ! (flock -n 0) <>$TMPDIR/$id.lock 2>/dev/null; }
+_svcw=0
+until (flock -n 0) <>$TMPDIR/$id.lock 2>/dev/null || [ $_svcw -ge 30 ]; do
+  sleep 1
+  _svcw=$((_svcw + 1))
+done
 # VERIFY, do not assume. start-stop-daemon FORKS and only then execs, so its exit code reports the
 # fork, not the daemon. A field report from a SuperSU tarball install showed service.sh exiting 0
 # with no daemon and nothing logged; reproduced here as accd.sh at mode 0644, where the exec fails
@@ -56,7 +62,7 @@ start-stop-daemon -bx $execDir/${id}d.sh -S -- "$@" 2>/dev/null || :
 
 _svcw=0
 while [ $_svcw -lt 10 ]; do
-  pgrep -f "$execDir/${id}d.sh" >/dev/null 2>&1 && exit 0
+  _svcup && exit 0
   sleep 1
   _svcw=$((_svcw + 1))
 done
@@ -75,7 +81,7 @@ fi
 
 _svcw=0
 while [ $_svcw -lt 15 ]; do
-  pgrep -f "$execDir/${id}d.sh" >/dev/null 2>&1 && exit 0
+  _svcup && exit 0
   sleep 1
   _svcw=$((_svcw + 1))
 done
