@@ -255,6 +255,23 @@ apply_on_plug() {
     fi
 
     if [ "$arg" = value ] && [ -z "${exitCode_-}" ]; then
+      case "$file" in
+        */qcom-battery/restrict_c*) ;;
+        *current*)
+          case " ${maxChargingCurrent[*]-} " in
+            *" $entry "*)
+              _lv=; { read -r _lv < "$file"; } 2>/dev/null || :
+              _ow=; { read -r _ow < "$TMPDIR/.mccw-${file//\//_}"; } 2>/dev/null || :
+              case "${_lv:-x}:${value:-x}" in
+                *[!0-9:]*) ;;
+                *) [ "$_lv" -le "$value" ] && [ "$_lv" != "$_ow" ] && continue
+                   echo "$value" > "$TMPDIR/.mccw-${file//\//_}" 2>/dev/null || :;;
+              esac;;
+          esac;;
+      esac
+    fi
+
+    if [ "$arg" = value ] && [ -z "${exitCode_-}" ]; then
       _rk=$TMPDIR/.mccrej-${file//\//_}
       if [ -f "$_rk" ]; then
         read -r _rv _rc < "$_rk" || { _rv=; _rc=0; }
@@ -366,7 +383,7 @@ apply_on_plug() {
   fi
 
   # rc21 bug 2: a restore clears all reject state so the next cap starts fresh.
-  [ "$arg" = value ] || { rm -f $TMPDIR/.mccrej-* 2>/dev/null || :; return 0; }
+  [ "$arg" = value ] || { rm -f $TMPDIR/.mccrej-* $TMPDIR/.mccw-* 2>/dev/null || :; return 0; }
 
   # rc21 bug 2 bookkeeping: after the writes settle, learn which mcc nodes held.
   # A node that reverted grows its per-target reject count (feeding the skip
@@ -405,6 +422,8 @@ apply_on_plug() {
     _cv=$(cat "$file" 2>/dev/null)
     _held=false
     if [ "$_cv" = "$value" ]; then
+      _held=true
+    elif case "${_cv:-x}:${value:-x}" in *[!0-9:]*) false;; *) [ "$_cv" -le "$value" ];; esac; then
       _held=true
     else
       case "${_cv:-x}:$value" in
