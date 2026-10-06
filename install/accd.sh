@@ -3708,7 +3708,7 @@ if ! $_INIT; then
 
     is_android || return 0
 
-    local battCap= maskedCap= plug=0 t= lastPlug= lastCap= lastT= n=
+    local battCap= maskedCap= plug=0 t= lastPlug= lastCap= lastT= n= st= lastSt=
 
     if ${capacity[4]:-false} && [ ${capacity[3]} -le 100 ] && [ ${capacity[3]:-0} -gt ${capacity[0]:-0} ]; then
       # the && pause>shutdown guard prevents a divide-by-zero in the masked-capacity
@@ -3723,16 +3723,17 @@ if ! $_INIT; then
       battCap=$(batt_cap)
       present 2>/dev/null && plug=1 || plug=0
       t=$(temp_now)
-      { read -r lastPlug lastCap lastT < $TMPDIR/.mask-last; } 2>/dev/null || :
+      st=$(read_status 2>/dev/null)
+      { read -r lastPlug lastCap lastT lastSt < $TMPDIR/.mask-last; } 2>/dev/null || :
       n=; { read -r n < $TMPDIR/.mask-n; } 2>/dev/null || :
       case ${n:-0} in ''|*[!0-9]*) n=0;; esac
       n=$((n + 1))
       if [ $n -ge 20 ] || [ ! -f $TMPDIR/.mask-on ]; then
-        lastPlug=; lastCap=; lastT=; n=0
+        lastPlug=; lastCap=; lastT=; lastSt=; n=0
       fi
       echo $n > $TMPDIR/.mask-n 2>/dev/null || :
 
-      if [ ".$plug" != ".$lastPlug" ] || [ ".$battCap" != ".$lastCap" ] \
+      if [ ".$plug" != ".$lastPlug" ] || [ ".$battCap" != ".$lastCap" ] || [ ".$st" != ".$lastSt" ] \
         || [ $(( t - ${lastT:-99999} )) -ge 3 ] 2>/dev/null || [ $(( ${lastT:-99999} - t )) -ge 3 ] 2>/dev/null
       then
         if [ ${capacity[0]} -le 0 ]; then
@@ -3753,8 +3754,14 @@ if ! $_INIT; then
         [ $plug = 1 ] && dsys_batt set ac 1 || dsys_batt unplug
         dsys_batt set level $maskedCap
         dsys_batt set temp $t
+        case "$st" in
+          Charging) dsys_batt set status 2;;
+          Discharging) if [ $plug = 1 ] && [ $maskedCap -ge 100 ]; then dsys_batt set status 5; else dsys_batt set status 3; fi;;
+          Idle|Not*) if [ $plug = 1 ] && [ $maskedCap -ge 100 ]; then dsys_batt set status 5; else dsys_batt set status 4; fi;;
+          Full) dsys_batt set status 5;;
+        esac
         touch $TMPDIR/.mask-on 2>/dev/null || :
-        echo "$plug $battCap $t" > $TMPDIR/.mask-last 2>/dev/null || :
+        echo "$plug $battCap $t $st" > $TMPDIR/.mask-last 2>/dev/null || :
       fi
 
     else
