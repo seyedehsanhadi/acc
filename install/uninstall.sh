@@ -387,6 +387,15 @@ rm -rf \
   done
   # (c) MediaTek pair
   [ -w /proc/mtk_battery_cmd/current_cmd ] && echo "0 0" > /proc/mtk_battery_cmd/current_cmd 2>/dev/null || :
+  if [ -f /data/adb/vr25/acc-data/.vfloat-stock ]; then
+    read -r _vs _vf < /data/adb/vr25/acc-data/.vfloat-stock 2>/dev/null || :
+    for _d in /sys/class/power_supply/charger /sys/class/power_supply/battery; do
+      [ -w "$_d/constant_charge_voltage_max" ] || continue
+      [ -n "${_vs:-}" ] && echo "$_vs" > "$_d/constant_charge_voltage_max" 2>/dev/null || :
+      [ "${_vf:-0}" != 0 ] && echo "$_vf" > "$_d/constant_charge_current_max" 2>/dev/null || :
+      break
+    done
+  fi
   [ -w /proc/mtk_battery_cmd/en_power_path ] && echo 1 > /proc/mtk_battery_cmd/en_power_path 2>/dev/null || :
 
   # (c2) rc13: Qualcomm qcom-battery restrict family lives OUTSIDE /sys/class/power_supply, so the

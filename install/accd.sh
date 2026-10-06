@@ -724,6 +724,7 @@ if ! $_INIT; then
     echo "$(date +%s) $(date +%F_%T) exit pid=$$ code=$exitCode" >> $dataDir/logs/daemon-events.log 2>/dev/null || :
     [ -n "$2" ] && print "$2"
     command -v _cdthr_release >/dev/null 2>&1 && _cdthr_release now || :
+    command -v vfloat_restore >/dev/null 2>&1 && vfloat_restore "daemon stopped" || :
     $persistLog || exec > /dev/null 2>&1
     # rc19: reset Android's battery overrides only if something actually set them (marker),
     # instead of unconditionally. rc20 CRITICAL: the marker is .dsys-override, written by
@@ -1702,6 +1703,7 @@ if ! $_INIT; then
         native_unlatch || :
         native_icl_restore || :
         native_verify_backstop || :
+        vfloat_step || :
         # rc24: the charging-current and charging-voltage limits, which this branch has never
         # reached. They live inside is_charging(), and this branch `continue`s before is_charging()
         # is ever called -- the same hole that already swallowed allowIdleAbovePcap (rc21),
@@ -3065,6 +3067,176 @@ if ! $_INIT; then
     rekick_usb stall
   }
 
+
+  _vf_log() {
+    mkdir -p $dataDir/logs 2>/dev/null || :
+    echo "$(date '+%m-%d %H:%M:%S' 2>/dev/null) $*" >> $dataDir/logs/vfloat.log 2>/dev/null || :
+    if [ "$(wc -l < $dataDir/logs/vfloat.log 2>/dev/null || echo 0)" -gt 400 ]; then
+      tail -n 200 $dataDir/logs/vfloat.log > $dataDir/logs/vfloat.log.t 2>/dev/null \
+        && mv -f $dataDir/logs/vfloat.log.t $dataDir/logs/vfloat.log 2>/dev/null || :
+    fi
+  }
+
+  _vf_rd() {
+    local v=
+    { read -r v < "$1"; } 2>/dev/null || :
+    case "$v" in ''|*[!0-9]*) return 1;; esac
+    echo "$v"
+  }
+
+  _vf_wr() {
+    echo "$2" > "$1" 2>/dev/null
+  }
+
+  _vf_nodes() {
+    local d
+    [ -z "${_vfFV-}" ] || return 0
+    for d in ${VF_PS:-/sys/class/power_supply}/charger ${VF_PS:-/sys/class/power_supply}/battery; do
+      if [ -w "$d/constant_charge_voltage_max" ] && [ -w "$d/constant_charge_current_max" ]; then
+        _vfFV=$d/constant_charge_voltage_max; _vfFCC=$d/constant_charge_current_max
+        _vfCC=${VF_PS:-/sys/class/power_supply}/battery/charge_counter
+        _vfVB=${VF_PS:-/sys/class/power_supply}/battery/voltage_now
+        return 0
+      fi
+    done
+    return 1
+  }
+
+  vfloat_restore() {
+    local s= f= c=
+    [ -f $dataDir/.vfloat-stock ] || { _vfOn=; return 0; }
+    { read -r s f < $dataDir/.vfloat-stock; } 2>/dev/null || :
+    if _vf_nodes; then
+      if ! { present 2>/dev/null && _ge_pause_cap 2>/dev/null; }; then
+        c=$(_vf_rd $TMPDIR/.vf-fcc-chg) && f=$c
+      fi
+      case "$s" in ''|*[!0-9]*) ;; *) _vf_wr "$_vfFV" "$s" || :;; esac
+      case "$f" in ''|*[!0-9]*) ;; *) _vf_wr "$_vfFCC" "$f" || :;; esac
+    fi
+    rm -f $dataDir/.vfloat-stock
+    _vf_log "released (${1:-?}): voltage $(_vf_rd "${_vfFV:-/x}" || echo ?) uV, charge current $(_vf_rd "${_vfFCC:-/x}" || echo ?) uA"
+    command -v _wlog >/dev/null 2>&1 && _wlog "voltage float released (${1:-?})" || :
+    _vfOn=; _vfObs=
+    return 0
+  }
+
+  _vf_bad() {
+    echo "$*" > $dataDir/.vfloat-bad 2>/dev/null || :
+    vfloat_restore "$*"
+    _vf_log "not used again on this phone: $* (delete $dataDir/.vfloat-bad to allow it)"
+  }
+
+  vfloat_step() {
+    local now cap stop cc v t d el a b ocv n
+    _vf_nodes || return 0
+    now=$(date +%s)
+    if [ -z "${_vfOn-}" ] && [ -f $dataDir/.vfloat-stock ]; then vfloat_restore "left over from an earlier run"; fi
+    if ! present 2>/dev/null || ! online 2>/dev/null; then
+      [ -z "${_vfOn-}" ] || vfloat_restore unplugged
+      _vfObs=; rm -f $TMPDIR/.vf-skip 2>/dev/null || :
+      return 0
+    fi
+    if [ -z "${_vfOn-}" ] && ! _ge_pause_cap 2>/dev/null; then
+      a=$(_vf_rd "$_vfFCC") && [ "$a" -gt 0 ] && echo "$a" > $TMPDIR/.vf-fcc-chg 2>/dev/null || :
+    fi
+    cap=$(batt_cap 2>/dev/null) || cap=
+    case "$cap" in ''|*[!0-9]*) return 0;; esac
+    stop=${capacity[3]:-100}
+    t=$(temp_now 2>/dev/null) || t=
+    case "$t" in ''|*[!0-9-]*) t=999;; esac
+    cc=$(_vf_rd "$_vfCC") || cc=
+
+    if [ -n "${_vfOn-}" ]; then
+      if _le_resume_cap 2>/dev/null; then vfloat_restore "charging resumed"; return 0; fi
+      if [ "$cap" -gt $(( stop + 1 )) ] 2>/dev/null; then
+        true > $TMPDIR/.vf-skip 2>/dev/null || :
+        vfloat_restore "battery rose to $cap%, above the $stop% limit"; return 0
+      fi
+      if [ "$t" -ge $(( ${temperature[0]:-40} * 10 )) ] 2>/dev/null; then vfloat_restore "battery warm ($((t / 10)) C)"; return 0; fi
+      if [ -n "${maxChargingVoltage[0]-}" ]; then vfloat_restore "a charging voltage limit is set by the user"; return 0; fi
+      a=$(_vf_rd "$_vfFV") || a=
+      b=$(_vf_rd "$_vfFCC") || b=
+      if [ "$a" != "$_vfAct" ] || [ "$b" != "$_vfFc" ]; then
+        [ $(( now - ${_vfRwT:-0} )) -le 600 ] || { _vfRw=0; _vfRwT=$now; }
+        _vfRw=$(( ${_vfRw:-0} + 1 ))
+        _vf_log "the phone changed the float (voltage $a, current $b), set again ($_vfRw)"
+        if [ "$_vfRw" -ge 4 ]; then _vf_bad "the phone rewrote the voltage or current 4 times in 10 min"; return 0; fi
+        _vf_wr "$_vfFV" "$_vfTgt" || :; _vf_wr "$_vfFCC" 1000000 || :
+        _vfAct=$(_vf_rd "$_vfFV") || _vfAct=; _vfFc=$(_vf_rd "$_vfFCC") || _vfFc=
+        return 0
+      fi
+      [ -n "$cc" ] || return 0
+      d=$(( cc - _vfC0 )); el=$(( now - _vfT0 ))
+      [ "$el" -ge 120 ] || return 0
+      if [ "$d" -ge 2000 ] && [ "$_vfTgt" -gt "$_vfFloor" ]; then
+        _vfTgt=$(( _vfTgt - 10000 ))
+      elif [ "$d" -le -2000 ] && [ "$_vfTgt" -lt "$_vfCeil" ]; then
+        _vfTgt=$(( _vfTgt + 10000 )); _vfCeilT=
+      elif [ "$d" -le -2000 ]; then
+        [ -n "${_vfCeilT-}" ] || _vfCeilT=$now
+        if [ $(( now - _vfCeilT )) -ge 1200 ]; then
+          true > $TMPDIR/.vf-skip 2>/dev/null || :
+          vfloat_restore "still draining after 20 min at the highest safe voltage; the load is more than the charger gives, trying again on the next plug"
+          return 0
+        fi
+        _vf_log "window ${el}s: battery $(( d * 3600 / el / 1000 )) mA at the highest safe voltage $(( _vfAct / 1000 )) mV"
+        _vfC0=$cc; _vfT0=$now
+        return 0
+      else
+        [ "$el" -ge 600 ] || return 0
+        _vf_log "window ${el}s: battery $(( d * 3600 / el / 1000 )) mA at $(( _vfAct / 1000 )) mV, holding"
+        _vfC0=$cc; _vfT0=$now; _vfCeilT=
+        return 0
+      fi
+      _vf_wr "$_vfFV" "$_vfTgt" || :
+      _vfAct=$(_vf_rd "$_vfFV") || _vfAct=
+      _vf_log "window ${el}s: battery $(( d * 3600 / el / 1000 )) mA, float now $(( _vfAct / 1000 )) mV"
+      _vfC0=$cc; _vfT0=$now
+      return 0
+    fi
+
+    [ ! -f $dataDir/.vfloat-off ] && [ ! -f $dataDir/.vfloat-bad ] && [ ! -f $TMPDIR/.vf-skip ] || return 0
+    [ -z "${maxChargingVoltage[0]-}" ] || return 0
+    [ -n "$cc" ] || return 0
+    if ! _ge_pause_cap 2>/dev/null || [ "$t" -ge $(( ${temperature[0]:-40} * 10 )) ] 2>/dev/null; then _vfObs=; return 0; fi
+    v=$(_vf_rd "$_vfVB") || return 0
+    if [ -z "${_vfObs-}" ]; then
+      _vfObs=1; _vfOC0=$cc; _vfOT0=$now; echo "$v" > $TMPDIR/.vf-v 2>/dev/null || :
+      return 0
+    fi
+    echo "$v" >> $TMPDIR/.vf-v 2>/dev/null || :
+    el=$(( now - _vfOT0 )); [ "$el" -ge 600 ] || return 0
+    d=$(( cc - _vfOC0 ))
+    if [ "$d" -gt -3000 ]; then
+      [ "${_vfQuiet-}" = 1 ] || _vf_log "held at $cap%: the battery lost $(( -d / 1000 )) mAh in $(( el / 60 )) min ($(( -d * 3600 / el / 1000 )) mA), no float needed"
+      _vfQuiet=1; _vfObs=
+      return 0
+    fi
+    _vfQuiet=
+    n=$(wc -l < $TMPDIR/.vf-v 2>/dev/null || echo 0)
+    ocv=$(sort -n $TMPDIR/.vf-v 2>/dev/null | sed -n "$(( (n + 1) / 2 ))p")
+    case "$ocv" in ''|*[!0-9]*) _vfObs=; return 0;; esac
+    a=$(_vf_rd "$_vfFV") || { _vfObs=; return 0; }
+    b=$(_vf_rd "$_vfFCC") || b=0
+    _vfTgt=$(( ocv / 10000 * 10000 ))
+    [ "$_vfTgt" -le $(( a - 50000 )) ] || _vfTgt=$(( (a - 50000) / 10000 * 10000 ))
+    if [ "$_vfTgt" -lt 3600000 ]; then _vfObs=; return 0; fi
+    _vfCeil=$(( _vfTgt + 30000 )); [ "$_vfCeil" -le $(( a - 50000 )) ] || _vfCeil=$(( (a - 50000) / 10000 * 10000 ))
+    _vfFloor=$(( _vfTgt - 50000 ))
+    echo "$a $b" > $dataDir/.vfloat-stock 2>/dev/null || return 0
+    _vf_wr "$_vfFV" "$_vfTgt" || :
+    _vf_wr "$_vfFCC" 1000000 || :
+    _vfAct=$(_vf_rd "$_vfFV") || _vfAct=
+    _vfFc=$(_vf_rd "$_vfFCC") || _vfFc=
+    if [ -z "$_vfAct" ] || [ "$_vfAct" -gt $(( _vfTgt + 15000 )) ] || [ "$_vfAct" -lt $(( _vfTgt - 15000 )) ] || [ "$_vfFc" != 1000000 ]; then
+      _vfOn=1; _vf_bad "the charger did not accept the float (asked $_vfTgt uV / 1000000 uA, reads ${_vfAct:-?} / ${_vfFc:-?})"
+      return 0
+    fi
+    _vfOn=1; _vfC0=$cc; _vfT0=$now; _vfRw=0; _vfRwT=$now; _vfCeilT=; _vfObs=
+    _vf_log "engaged at $cap%: the hold lost $(( -d / 1000 )) mAh in $(( el / 60 )) min ($(( -d * 3600 / el / 1000 )) mA); resting $(( ocv / 1000 )) mV ($n samples); float $(( _vfAct / 1000 )) mV, 1000 mA; phone's own: $a uV / $b uA"
+    command -v _wlog >/dev/null 2>&1 && _wlog "voltage float engaged at $(( _vfAct / 1000 )) mV" || :
+    return 0
+  }
 
   native_verify_backstop() {
     # 6.5.1: the native %-limit is normally firmware-enforced, but a churned charge session
