@@ -710,6 +710,8 @@ else
   grab kernel/bootreason.txt "why the device last booted" sh -c "getprop | grep -iE 'bootreason|boot.reason|last.reboot' 2>/dev/null"
 fi
 cpf acc-logs/early-cap.log  "acc early-cap (boot-time charge guard)" "$DD/logs/early-cap.log"
+cpf acc-logs/fs-learned.txt "acc fast-charge drops: ACC writes that ended a fast-charge session, with counts" "$DD/.fs-learned"
+cpf acc-logs/fs-drop-dmesg.txt "kernel log at the last fast-charge drop" "$DD/logs/fs-drop-dmesg.txt"
 tailcpf acc-logs/init-tail.log    "acc init (recent)"    "$DD/logs/init.log" 800
 tailcpf acc-logs/install-tail.log "acc install (recent)" "$DD/logs/install.log" 800
 _acd=$(ls -t $T/accd-*.log 2>/dev/null | head -1); [ -n "$_acd" ] && tailcpf acc-logs/accd-trace-tail.txt "accd loop trace (recent)" "$_acd" 1500

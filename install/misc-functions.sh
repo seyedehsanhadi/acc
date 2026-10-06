@@ -1988,6 +1988,16 @@ _wlog() {
   # ("what did ACC touch at 20:31:04?" answered from the phone, no reproduction needed).
   # Healthy charging writes nothing (rc14/rc19 idempotency), so this stays tiny; trimmed lazily.
   echo "$(date '+%m-%d %H:%M:%S' 2>/dev/null || date +%s) $*" >> $TMPDIR/.write-ledger 2>/dev/null || :
+  local _k="$*" _p=" ("
+  if [ "${_k#fast charge}" = "$_k" ]; then
+    _k=${_k%%"$_p"was *}
+    _k=${_k%% at [0-9]*C*}
+    printf '%s\t%s\n' "$(date +%s)" "$_k" >> $TMPDIR/.wrecent 2>/dev/null || :
+    if [ "$(wc -l < $TMPDIR/.wrecent 2>/dev/null || echo 0)" -gt 40 ]; then
+      tail -n 20 $TMPDIR/.wrecent > $TMPDIR/.wrecent.t 2>/dev/null \
+        && mv -f $TMPDIR/.wrecent.t $TMPDIR/.wrecent 2>/dev/null || :
+    fi
+  fi
   if [ "$(wc -l < $TMPDIR/.write-ledger 2>/dev/null || echo 0)" -gt 400 ]; then
     tail -n 200 $TMPDIR/.write-ledger > $TMPDIR/.write-ledger.t 2>/dev/null \
       && mv -f $TMPDIR/.write-ledger.t $TMPDIR/.write-ledger 2>/dev/null || :

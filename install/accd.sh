@@ -1201,6 +1201,7 @@ if ! $_INIT; then
         write_state || :
       fi
       flight_rec || :
+      _fs_watch
 
       # Trim the daemon log. This used to live at the end of is_charging(), which
       # meant it never ran on a native-firmware-limit phone: that branch continues
@@ -2532,10 +2533,53 @@ if ! $_INIT; then
     case "$1" in 0) echo 0;; [1-7]) echo $(( 8 - $1 ));; *) echo 99;; esac
   }
 
+  _fs_watch() {
+    local now k n w
+    present 2>/dev/null || { _fsT=; return 0; }
+    if _fs_live; then _fsT=$(date +%s); return 0; fi
+    [ -n "${_fsT-}" ] && ! ${chDisabledByAcc:-false} || return 0
+    now=$(date +%s); w=$(( _fsT - 10 )); _fsT=
+    mkdir -p $dataDir/logs 2>/dev/null || :
+    dmesg 2>/dev/null | tail -n 400 > $dataDir/logs/fs-drop-dmesg.txt 2>/dev/null || :
+    if [ $(( now - w )) -gt 130 ]; then
+      _wlog "fast charge dropped; last seen live $(( now - w - 10 )) s ago, too long to name a cause"
+      return 0
+    fi
+    k=$(awk -F'\t' -v t=$w '$1>=t {print $2}' $TMPDIR/.wrecent 2>/dev/null | sort -u)
+    if [ -z "$k" ]; then
+      _wlog "fast charge dropped with no ACC write in the $(( now - w )) s before - not caused by ACC"
+      return 0
+    fi
+    echo "$k" | while IFS= read -r n; do
+      awk -F'\t' -v k="$n" 'BEGIN {OFS="\t"} $2==k {$1++; f=1} {print} END {if (!f) print 1, k}' \
+        $dataDir/.fs-learned > $dataDir/.fs-learned.t 2>/dev/null < /dev/null \
+        || printf '1\t%s\n' "$n" > $dataDir/.fs-learned.t
+      mv -f $dataDir/.fs-learned.t $dataDir/.fs-learned 2>/dev/null || :
+      _wlog "fast charge dropped within $(( now - w )) s of: $n (seen $(awk -F'\t' -v k="$n" '$2==k {print $1}' $dataDir/.fs-learned) times on this phone)"
+    done
+  }
+
+  _fs_unsafe() {
+    [ "$(awk -F'\t' -v k="$1" '$2==k {print $1}' $dataDir/.fs-learned 2>/dev/null)" -ge 2 ] 2>/dev/null
+  }
+
   _cdthr_release() {
-    local v=
+    local v= n= r=
     [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrN:-}" ] || { _cdthrSet=0; _cdthrT=; return 0; }
     { read -r v < "$_cdthrN"; } 2>/dev/null || :
+    if [ "$v" = "$_cdthrSet" ] && present 2>/dev/null && _cdthr_live; then
+      n=$(( v + 2 ))
+      if [ "$n" -le 7 ] && echo "$n" > "$_cdthrN" 2>/dev/null && { read -r r < "$_cdthrN"; } 2>/dev/null && [ "$r" = "$n" ]; then
+        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle eased: cool_down <- $n (was $v)" || :
+        _cdthrSet=$n
+        return 0
+      fi
+      if _fs_unsafe "cooldown throttle released: cool_down <- 0"; then
+        [ -n "${_cdthrHeld-}" ] || { _cdthrHeld=1; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle held at $v until this fast charge ends: releasing it to 0 has dropped fast charge on this phone before" || :; }
+        return 0
+      fi
+    fi
+    _cdthrHeld=
     if [ "$v" = "$_cdthrSet" ]; then
       echo 0 > "$_cdthrN" 2>/dev/null || :
       command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle released: cool_down <- 0 (was $v)" || :
@@ -2586,6 +2630,7 @@ if ! $_INIT; then
     case "$left" in ''|*[!0-9]*) left=90;; esac
     while [ "$left" -gt 0 ]; do
       present 2>/dev/null || { _cdthr_release; return 0; }
+      _fs_watch
       _cdthr_live || return 0
       sleep 3; left=$(( left - 3 ))
       v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
@@ -2607,6 +2652,10 @@ if ! $_INIT; then
     # tester's phone without reflashing).
     [ ! -f $TMPDIR/.fcguard-off ] && [ ! -f $dataDir/.fcguard-off ] || return 1
     [ ! -f $TMPDIR/.fcguard-force ] || return 0
+    _fs_live
+  }
+
+  _fs_live() {
     local _n= _v= _fcv=
 
     # A NEGOTIATED HIGH VOLTAGE IS ITSELF A LIVE FAST SESSION, on any chipset.
