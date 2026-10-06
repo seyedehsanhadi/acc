@@ -18,19 +18,19 @@ ARM=${ARM:-${execDir:-/data/adb/vr25/acc}}
 W=${W:-/data/local/tmp/t-vfloat}
 [ -f "$ARM/accd.sh" ] || { no "no accd.sh in $ARM"; fin; }
 
-rm -rf $W; mkdir -p $W/t $W/d/logs $W/ps/charger $W/ps/battery
+rm -rf $W; mkdir -p $W/t $W/d/logs $W/ps/charger $W/ps/battery $W/ps/maxfg
 {
-  echo "TMPDIR=$W/t; dataDir=$W/d; W=$W; VF_PS=$W/ps"
+  echo "TMPDIR=$W/t; dataDir=$W/d; W=$W; VF_PS=$W/ps; ACC_PSY=$W/ps; battCapacity=$W/ps/maxfg/capacity"
   echo 'date(){ case "$1" in +%s) cat $W/now;; *) command date "$@";; esac; }'
   echo 'present(){ [ ! -f $W/unplugged ]; }'
   echo 'online(){ [ ! -f $W/unplugged ]; }'
-  echo '_ge_pause_cap(){ [ "$(cat $W/ps/battery/capacity)" -ge 67 ]; }'
-  echo '_le_resume_cap(){ [ "$(cat $W/ps/battery/capacity)" -le 63 ]; }'
-  echo 'batt_cap(){ cat $W/ps/battery/capacity; }'
+  echo '_ge_pause_cap(){ [ "$(batt_cap)" -ge 67 ]; }'
+  echo '_le_resume_cap(){ [ "$(batt_cap)" -le 63 ]; }'
+  echo 'batt_cap(){ cat $W/ps/maxfg/capacity; }'
   echo 'temp_now(){ cat $W/temp; }'
   echo '_wlog(){ echo "$*" >> $W/ledger; }'
   echo 'temperature=(38 42 37 55); capacity=(5 101 63 67 false); maxChargingVoltage=()'
-  for f in _vf_log _vf_rd _vf_wr _vf_nodes _vf_bad vfloat_restore vfloat_step; do sed -n "/^  $f() {/,/^  }/p" "$ARM/accd.sh"; done
+  for f in _ge_pause_cap_raw _vf_at_limit _vf_log _vf_rd _vf_wr _vf_nodes _vf_bad vfloat_restore vfloat_step; do sed -n "/^  $f() {/,/^  }/p" "$ARM/accd.sh"; done
 } > $W/lib.sh
 . $W/lib.sh
 for f in vfloat_step vfloat_restore _vf_wr; do command -v $f >/dev/null 2>&1 || no "accd.sh has no $f"; done
@@ -39,11 +39,12 @@ for f in vfloat_step vfloat_restore _vf_wr; do command -v $f >/dev/null 2>&1 || 
 FV=$W/ps/charger/constant_charge_voltage_max; FC=$W/ps/charger/constant_charge_current_max
 CC=$W/ps/battery/charge_counter; VB=$W/ps/battery/voltage_now; CAP=$W/ps/battery/capacity
 _vf_wr(){ case "$1" in *voltage_max) echo $(( $2 / 10000 * 10000 )) > "$1";; *) echo "$2" > "$1";; esac; }
-reset(){ echo 1000 > $W/now; echo 4400000 > $FV; echo 0 > $FC; echo 2300000 > $CC; echo 4064000 > $VB; echo 67 > $CAP
+setcap(){ echo $1 > $CAP; echo ${2:-$1} > $W/ps/maxfg/capacity; }
+reset(){ echo 1000 > $W/now; echo 4400000 > $FV; echo 0 > $FC; echo 2300000 > $CC; echo 4064000 > $VB; setcap 67
   echo 300 > $W/temp; rm -f $W/unplugged $W/d/.vfloat-* $W/t/.vf-* $W/d/logs/vfloat.log $W/ledger; unset _vfOn _vfObs _vfFV _vfFCC; maxChargingVoltage=(); }
 pass(){ echo $(( $(cat $W/now) + ${1:-30} )) > $W/now; echo $(( $(cat $CC) + ${2:-0} )) > $CC; vfloat_step; }
 hold(){ i=0; while [ $i -lt $1 ]; do pass 30 "$2"; i=$((i+1)); done; }
-engage(){ reset; echo 3600000 > $FC; rm -f $W/unplugged; echo 66 > $CAP; vfloat_step; echo 67 > $CAP; echo 0 > $FC; hold 21 -200; }
+engage(){ reset; echo 3600000 > $FC; rm -f $W/unplugged; setcap 66; vfloat_step; setcap 67; echo 0 > $FC; hold 21 -200; }
 
 reset; hold 21 0
 [ "$(cat $FV)" = 4400000 ] && [ ! -f $W/d/.vfloat-stock ] && ok "a hold that does not drain (Tensor-like) is left alone" || no "float engaged on a flat hold (fv=$(cat $FV))"
@@ -70,13 +71,13 @@ engage; for k in 1 2 3; do echo 4400000 > $FV; pass 300 0; done
 engage; for k in 1 2 3 4; do echo 4400000 > $FV; pass 30 0; done
 [ "$(cat $FV)" = 4400000 ] && grep -q "rewrote" $W/d/.vfloat-bad 2>/dev/null && ok "the phone keeps rewriting the voltage: released and learned" || no "fought the phone (bad=$(cat $W/d/.vfloat-bad 2>/dev/null))"
 
-engage; echo 69 > $CAP; pass 30 0
+engage; setcap 69; pass 30 0
 [ "$(cat $FV)" = 4400000 ] && [ -f $W/t/.vf-skip ] && ok "battery 2% over the limit: released at once, not retried this boot" || no "float kept running above the limit (fv=$(cat $FV))"
 
 engage; touch $W/unplugged; pass 30 0
 [ "$(cat $FV)" = 4400000 ] && [ "$(cat $FC)" = 3600000 ] && [ ! -f $W/d/.vfloat-stock ] && ok "unplug: stock voltage back and the charging current the phone used" || no "unplug left fv=$(cat $FV) fcc=$(cat $FC)"
 
-engage; echo 63 > $CAP; pass 30 0
+engage; setcap 63; pass 30 0
 [ "$(cat $FV)" = 4400000 ] && ok "resume level reached: released so the phone can charge normally" || no "float still on at the resume level"
 
 engage; echo 385 > $W/temp; pass 30 0
@@ -96,5 +97,8 @@ reset; maxChargingVoltage=(4200); hold 21 -200
 
 engage; vfloat_restore exit
 [ "$(cat $FV)" = 4400000 ] && [ "$(cat $FC)" = 0 ] && ok "daemon exit while held: stock voltage and the phone's hold current (0) back" || no "exit restore wrong fv=$(cat $FV) fcc=$(cat $FC)"
+
+reset; setcap 67 66; hold 21 -200
+[ "$(cat $FV)" = 4060000 ] && ok "coral: firmware holds at battery/capacity 67 while maxfg reads 66, the draining hold still engages" || no "gauge one point under the firmware level blocked the float (fv=$(cat $FV))"
 
 fin

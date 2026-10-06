@@ -3084,6 +3084,10 @@ if ! $_INIT; then
     echo "$v"
   }
 
+  _vf_at_limit() {
+    _ge_pause_cap || { [ "${capacity[3]:-0}" -le 100 ] 2>/dev/null && _ge_pause_cap_raw; }
+  }
+
   _vf_wr() {
     echo "$2" > "$1" 2>/dev/null
   }
@@ -3107,7 +3111,7 @@ if ! $_INIT; then
     [ -f $dataDir/.vfloat-stock ] || { _vfOn=; return 0; }
     { read -r s f < $dataDir/.vfloat-stock; } 2>/dev/null || :
     if _vf_nodes; then
-      if ! { present 2>/dev/null && _ge_pause_cap 2>/dev/null; }; then
+      if ! { present 2>/dev/null && _vf_at_limit 2>/dev/null; }; then
         c=$(_vf_rd $TMPDIR/.vf-fcc-chg) && f=$c
       fi
       case "$s" in ''|*[!0-9]*) ;; *) _vf_wr "$_vfFV" "$s" || :;; esac
@@ -3136,7 +3140,7 @@ if ! $_INIT; then
       _vfObs=; rm -f $TMPDIR/.vf-skip 2>/dev/null || :
       return 0
     fi
-    if [ -z "${_vfOn-}" ] && ! _ge_pause_cap 2>/dev/null; then
+    if [ -z "${_vfOn-}" ] && ! _vf_at_limit 2>/dev/null; then
       a=$(_vf_rd "$_vfFCC") && [ "$a" -gt 0 ] && echo "$a" > $TMPDIR/.vf-fcc-chg 2>/dev/null || :
     fi
     cap=$(batt_cap 2>/dev/null) || cap=
@@ -3199,7 +3203,7 @@ if ! $_INIT; then
     [ ! -f $dataDir/.vfloat-off ] && [ ! -f $dataDir/.vfloat-bad ] && [ ! -f $TMPDIR/.vf-skip ] || return 0
     [ -z "${maxChargingVoltage[0]-}" ] || return 0
     [ -n "$cc" ] || return 0
-    if ! _ge_pause_cap 2>/dev/null || [ "$t" -ge $(( ${temperature[0]:-40} * 10 )) ] 2>/dev/null; then _vfObs=; return 0; fi
+    if ! _vf_at_limit 2>/dev/null || [ "$t" -ge $(( ${temperature[0]:-40} * 10 )) ] 2>/dev/null; then _vfObs=; return 0; fi
     v=$(_vf_rd "$_vfVB") || return 0
     if [ -z "${_vfObs-}" ]; then
       _vfObs=1; _vfOC0=$cc; _vfOT0=$now; echo "$v" > $TMPDIR/.vf-v 2>/dev/null || :
