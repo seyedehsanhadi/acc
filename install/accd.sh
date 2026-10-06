@@ -723,7 +723,7 @@ if ! $_INIT; then
     [ -n "$1" ] && exitCode=$1
     echo "$(date +%s) $(date +%F_%T) exit pid=$$ code=$exitCode" >> $dataDir/logs/daemon-events.log 2>/dev/null || :
     [ -n "$2" ] && print "$2"
-    command -v _cdthr_release >/dev/null 2>&1 && _cdthr_release || :
+    command -v _cdthr_release >/dev/null 2>&1 && _cdthr_release now || :
     $persistLog || exec > /dev/null 2>&1
     # rc19: reset Android's battery overrides only if something actually set them (marker),
     # instead of unconditionally. rc20 CRITICAL: the marker is .dsys-override, written by
@@ -2059,7 +2059,9 @@ if ! $_INIT; then
             case $_left in ''|*[!0-9]*) sleep ${loopDelay[0]}; return 0;; esac
             while [ $_left -gt 0 ]; do
               $_chk || return 1
+              _fs_watch
               if [ $_left -gt 3 ]; then sleep 3; _left=$(( _left - 3 )); else sleep $_left; _left=0; fi
+              ${chDisabledByAcc:-false} || flight_rec cd-wait || :
             done
             $_chk
           }
@@ -2534,11 +2536,21 @@ if ! $_INIT; then
   }
 
   _fs_watch() {
-    local now k n w
-    present 2>/dev/null || { _fsT=; return 0; }
-    if _fs_live; then _fsT=$(date +%s); return 0; fi
-    [ -n "${_fsT-}" ] && ! ${chDisabledByAcc:-false} || return 0
-    now=$(date +%s); w=$(( _fsT - 10 )); _fsT=
+    local now k n w g
+    present 2>/dev/null || { _fsT=; _fsD=; return 0; }
+    now=$(date +%s)
+    if ${chDisabledByAcc:-false}; then _fsP=$now; _fsD=; return 0; fi
+    if _fs_live; then
+      [ -z "${_fsD-}" ] || _wlog "fast charge dipped for $(( now - _fsD )) s and came back"
+      _fsT=$now; _fsD=
+      return 0
+    fi
+    [ -n "${_fsT-}" ] || return 0
+    [ -n "${_fsD-}" ] || { _fsD=$now; return 0; }
+    g=6
+    [ -n "${_fsP-}" ] && [ $(( now - _fsP )) -lt 60 ] && g=30
+    [ $(( now - _fsD )) -ge $g ] || return 0
+    w=$(( _fsT - 10 )); _fsT=; _fsD=
     mkdir -p $dataDir/logs 2>/dev/null || :
     dmesg 2>/dev/null | tail -n 400 > $dataDir/logs/fs-drop-dmesg.txt 2>/dev/null || :
     if [ $(( now - w )) -gt 130 ]; then
@@ -2563,15 +2575,23 @@ if ! $_INIT; then
     [ "$(awk -F'\t' -v k="$1" '$2==k {print $1}' $dataDir/.fs-learned 2>/dev/null)" -ge 2 ] 2>/dev/null
   }
 
+  _cdthr_gone() {
+    _cdthr_live && return 1
+    sleep 6
+    ! _cdthr_live
+  }
+
   _cdthr_release() {
-    local v= n= r=
-    [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrN:-}" ] || { _cdthrSet=0; _cdthrT=; return 0; }
+    local v= n= r= now=
+    [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrN:-}" ] || { _cdthrSet=0; _cdthrT=; _cdthrEaseT=; return 0; }
     { read -r v < "$_cdthrN"; } 2>/dev/null || :
-    if [ "$v" = "$_cdthrSet" ] && present 2>/dev/null && _cdthr_live; then
+    if [ "${1-}" != now ] && [ "$v" = "$_cdthrSet" ] && present 2>/dev/null && _cdthr_live; then
+      now=$(date +%s)
+      [ $(( now - ${_cdthrEaseT:-0} )) -ge ${cdthrSettle:-15} ] 2>/dev/null || return 0
       n=$(( v + 2 ))
       if [ "$n" -le 7 ] && echo "$n" > "$_cdthrN" 2>/dev/null && { read -r r < "$_cdthrN"; } 2>/dev/null && [ "$r" = "$n" ]; then
         command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle eased: cool_down <- $n (was $v)" || :
-        _cdthrSet=$n
+        _cdthrSet=$n; _cdthrEaseT=$now
         return 0
       fi
       if _fs_unsafe "cooldown throttle released: cool_down <- 0"; then
@@ -2584,12 +2604,12 @@ if ! $_INIT; then
       echo 0 > "$_cdthrN" 2>/dev/null || :
       command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle released: cool_down <- 0 (was $v)" || :
     fi
-    _cdthrSet=0; _cdthrT=
+    _cdthrSet=0; _cdthrT=; _cdthrEaseT=
     return 0
   }
 
   _cdthr_cycle() {
-    local n v t want left r=
+    local n v t want left r= f=
     if [ -z "${_cdthrN+x}" ]; then
       _cdthrN=
       for n in /sys/class/oplus_chg/battery/cool_down /sys/devices/virtual/oplus_chg/battery/cool_down; do
@@ -2597,8 +2617,10 @@ if ! $_INIT; then
       done
     fi
     [ -n "$_cdthrN" ] && [ ! -f $TMPDIR/.cdthr-bad ] || return 1
-    [ -f $TMPDIR/.fcguard-off ] || [ -f $dataDir/.fcguard-off ] || return 1
-    _cdthr_live || { _cdthr_release; return 1; }
+    if ! _cdthr_live; then
+      [ "${_cdthrSet:-0}" != 0 ] || return 1
+      _cdthr_gone && { _cdthr_release now; return 1; }
+    fi
     t=$(temp_now)
     case "${t:-x}" in ''|*[!0-9-]*) return 1;; esac
     _lt_pause_cap && [ "$t" -lt $(( ${temperature[1]} * 10 )) ] || { _cdthr_release; return 1; }
@@ -2610,17 +2632,31 @@ if ! $_INIT; then
     fi
     v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
     if [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ]; then
+      case "$v" in
+        [1-7]) if [ "${_cdthrSet:-0}" != 0 ] && [ "$v" != "$_cdthrSet" ] && [ -n "${_cdthrT:-}" ] && [ "$t" -le "$_cdthrT" ]; then
+                 command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v while the pack is not heating - following it" || :
+                 want=$v; _cdthrSet=$v; f=1
+               fi;;
+      esac
+    fi
+    if [ -z "$f" ] && [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ]; then
+      if _fs_unsafe "cooldown throttle: cool_down <- $want"; then
+        true > $TMPDIR/.cdthr-bad 2>/dev/null || :
+        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down <- $want has ended fast charge on this phone before - not using the throttle" || :
+        _cdthr_release now
+        return 1
+      fi
       echo "$want" > "$_cdthrN" 2>/dev/null || return 1
       v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
-      [ "$v" = "$want" ] || { true > $TMPDIR/.cdthr-bad; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down did not accept $want (reads $v) - using the switch cycle for this plug" || :; return 1; }
+      [ "$v" = "$want" ] || { true > $TMPDIR/.cdthr-bad; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down did not accept $want (reads $v) - not using the throttle for this plug" || :; return 1; }
       command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down <- $want at $((t / 10)).$((t % 10))C (fast charge kept on)" || :
-      _cdthrSet=$want
+      _cdthrSet=$want; _cdthrEaseT=$(date +%s)
       sleep 5
-      if ! _cdthr_live; then
+      if _cdthr_gone; then
         echo 0 > "$_cdthrN" 2>/dev/null || :
-        _cdthrSet=0; _cdthrT=
+        _cdthrSet=0; _cdthrT=; _cdthrEaseT=
         true > $TMPDIR/.cdthr-bad 2>/dev/null || :
-        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle ended the fast-charge session - released, using the switch cycle for this plug" || :
+        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: fast charge stayed off for 6 s after cool_down <- $want - released, not using the throttle for this plug" || :
         return 1
       fi
     fi
@@ -2631,12 +2667,23 @@ if ! $_INIT; then
     while [ "$left" -gt 0 ]; do
       present 2>/dev/null || { _cdthr_release; return 0; }
       _fs_watch
-      _cdthr_live || return 0
+      _cdthr_gone && return 0
       sleep 3; left=$(( left - 3 ))
+      flight_rec cd-thr || :
       v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
-      if [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ] && echo "$want" > "$_cdthrN" 2>/dev/null; then
+      [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ] || continue
+      t=$(temp_now)
+      case "$v:${t:-x}" in
+        [1-7]:*[!0-9-]*|[1-7]:) ;;
+        [1-7]:*) if [ "$t" -le "$_cdthrT" ]; then
+                   [ "$f" = 1 ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v while the pack is not heating - following it" || :; }
+                   f=1; want=$v; _cdthrSet=$v
+                   continue
+                 fi;;
+      esac
+      if echo "$want" > "$_cdthrN" 2>/dev/null; then
         [ -n "$r" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v, restored $want" || :; }
-        r=1; _cdthrSet=$want
+        r=1; _cdthrSet=$want; _cdthrEaseT=$(date +%s)
       fi
     done
     return 0

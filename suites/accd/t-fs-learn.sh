@@ -20,7 +20,8 @@ W=${W:-/data/local/tmp/t-fs-learn}
 
 rm -rf $W; mkdir -p $W/t $W/d/logs
 {
-  echo "TMPDIR=$W/t; dataDir=$W/d; W=$W"
+  echo "TMPDIR=$W/t; dataDir=$W/d; W=$W; cdthrSettle=0"
+  echo 'date(){ case "$1" in +%s) cat $W/now;; *) command date "$@";; esac; }'
   echo 'present(){ [ ! -f $W/unplugged ]; }'
   echo '_fs_live(){ [ -f $W/live ]; }'
   echo '_cdthr_live(){ [ -f $W/live ]; }'
@@ -35,7 +36,9 @@ for f in _fs_watch _fs_unsafe _cdthr_release; do command -v $f >/dev/null 2>&1 |
 L=$W/t/.write-ledger
 K="cooldown throttle released: cool_down <- 0"
 N=$W/cd; _cdthrN=$N
-drop(){ touch $W/live; _fs_watch; _wlog "$K (was 1)"; rm -f $W/live; _fs_watch; }
+echo 1000 > $W/now
+tick(){ echo $(( $(cat $W/now) + $1 )) > $W/now; }
+drop(){ touch $W/live; _fs_watch; _wlog "$K (was 1)"; rm -f $W/live; tick 1; _fs_watch; tick 7; _fs_watch; tick 60; }
 
 drop
 grep -q "fast charge dropped.*$K" $L && ok "a drop names the ACC write just before it" || no "drop not attributed: $(tail -1 $L)"
@@ -47,7 +50,7 @@ _fs_unsafe "$K" && ok "a write that ended the session twice is learned as unsafe
 
 rm -f $W/d/.fs-learned
 printf '%s\t%s\n' $(( $(date +%s) - 600 )) "write old/node <- 1" > $W/t/.wrecent
-touch $W/live; _fs_watch; rm -f $W/live; _fs_watch
+touch $W/live; _fs_watch; rm -f $W/live; tick 1; _fs_watch; tick 7; _fs_watch; tick 60
 grep -q "fast charge dropped with no ACC write" $L && ok "a drop with no recent ACC write is not blamed on ACC" || no "old write blamed: $(tail -1 $L)"
 [ ! -s $W/d/.fs-learned ] && ok "nothing learned from a drop ACC did not cause" || no "learned without cause: $(cat $W/d/.fs-learned)"
 
