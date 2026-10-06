@@ -2,6 +2,14 @@
 
 Charge-switch finder shipped inside ACC (`acc-compat.sh`, identical to `amps.sh`) and bundled in AccA as "Find my switch". Its version line is its own; it does not follow ACC's or AccA's.
 
+## v7.3.4
+
+Fixed
+- A Quick scan can no longer end with "no switch" while a switch it put aside is untested. Input-cut switches deferred on a fast charger are now tested whenever the stress test discards every finalist.
+- The stress test judges a switch by the charging current, not by whether the node reads back the exact string written. A node whose read-back never matches (a kernel that formats it differently, or firmware that rewrites it) is written once and left alone for 20 s; if charging stays off it passes and goes on to the pause/resume cycles, if charging comes back it is still discarded.
+- Fast-charger detection reads the supply that is actually online, plus its measured bus voltage (7 V or more counts as fast), instead of the usb supply's type when usb is offline.
+- The CHARGER box no longer reads an input ceiling from a supply that reports itself offline, and never prints CONTRACT COLLAPSED while the battery is measured taking more than that ceiling.
+
 ## v7.3.3
 
 Folds v7.3.2 into the version bundled with ACC rc25 and AccA 2.0.1-rc24. Changes below are since v7.3.1.

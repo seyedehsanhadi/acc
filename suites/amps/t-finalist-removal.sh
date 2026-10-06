@@ -83,11 +83,11 @@ check test "$(cat "$PSY/toggle")" = 0
 check test -z "$_FS_UNVERIFIED"
 unset -f mtk_current_flag
 # Three rejected picks must not let the fourth bypass the same functional test.
-loop=$(awk '/^_fsr=0$/{p=1} p{print} p && /^done$/{exit}' "$AMPS")
-RECO_LBL=bad1; RECO_CLS=cut; RECO_LATCH=0; SUGGEST='/mock/node 1 0'; calls=0
+eval "$(sed -n '/^settle_reco(){/,/^}/p' "$AMPS")"
+RECO_LBL=bad1; RECO_CLS=cut; RECO_LATCH=0; SUGGEST='/mock/node 1 0'; calls=0; _fsr=0
 finalist_stress(){ calls=$((calls+1)); [ "$calls" -ge 4 ]; }
 compute_reco(){ RECO_LBL=next$calls; }
-eval "$loop"
+settle_reco
 check test "$calls" = 4
 echo "finalist-removal: $F failed"
 [ "$F" = 0 ]
