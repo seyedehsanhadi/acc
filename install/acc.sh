@@ -541,6 +541,36 @@ case "${1-}" in
     esac
   ;;
 
+  --vfloat)
+    case "${2-}" in
+      off)   touch $dataDir/.vfloat-off 2>/dev/null || :
+             echo "Voltage float OFF. If it is active now, ACC releases it within 30 seconds.";;
+      on)    rm -f $dataDir/.vfloat-off 2>/dev/null || :
+             echo "Voltage float ON (the default). It engages only if the normal hold drains the battery while plugged in.";;
+      reset) rm -f $dataDir/.vfloat-off $dataDir/.vfloat-bad 2>/dev/null || :
+             echo "Voltage float ON and allowed again on this phone.";;
+      ''|status)
+             if [ -f $dataDir/.vfloat-off ]; then echo off
+             elif [ -f $dataDir/.vfloat-bad ]; then echo "off on this phone: $(cat $dataDir/.vfloat-bad 2>/dev/null) (acc --vfloat reset allows it again)"
+             elif [ -f $dataDir/.vfloat-stock ]; then echo "on, active now"
+             else echo "on, not active"; fi
+             if [ -s $dataDir/logs/vfloat.log ]; then echo "last:" >&2; tail -n 3 $dataDir/logs/vfloat.log >&2; fi;;
+      *)     echo "usage: acc --vfloat [on|off|reset]   (no argument prints the current state)" >&2; exit 2;;
+    esac
+  ;;
+
+  --fcguard)
+    case "${2-}" in
+      off)   touch $dataDir/.fcguard-off 2>/dev/null || :
+             echo "Fast-charge guard OFF. Cooldown pauses charging even during fast charging; the fast charge may drop to slow until you replug.";;
+      on)    rm -f $dataDir/.fcguard-off /dev/.vr25/acc/.fcguard-off 2>/dev/null || :
+             echo "Fast-charge guard ON (the default).";;
+      ''|status)
+             if [ -f $dataDir/.fcguard-off ] || [ -f /dev/.vr25/acc/.fcguard-off ]; then echo off; else echo on; fi;;
+      *)     echo "usage: acc --fcguard [on|off]   (no argument prints the current setting)" >&2; exit 2;;
+    esac
+  ;;
+
   -sb|--blacklist)
     # rc21: reach AMPS's crash blacklist from the `acc` command. The engine already owned
     # this (it has to: it runs on a phone that is currently unsafe to scan), but it was only

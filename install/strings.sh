@@ -143,6 +143,22 @@ Options
            acc --early-cap on
            acc --early-cap off
 
+  --vfloat [on|off|reset]
+     Voltage float: when a native hold measurably drains the battery while plugged in, hold it
+     at its resting voltage instead, so the charger powers the phone. On by default; it only
+     engages on phones where the normal hold drains. "reset" allows it again on a phone where
+     it was given up. Details in logs/vfloat.log.
+     e.g., acc --vfloat          (prints on/off, whether it is active now, and why it is off)
+           acc --vfloat off
+           acc --vfloat reset
+
+  --fcguard [on|off]
+     Fast-charge guard: while VOOC/SuperVOOC/HyperCharge-style fast charging is active, ACC does
+     not pause/resume charging for cooldown, because that drops the fast charge until you replug.
+     On by default. Turn it off to always run the cooldown cycle.
+     e.g., acc --fcguard         (prints on or off)
+           acc --fcguard off
+
   -sb|--blacklist [rm <node> | add <node> | clear]   Nodes that crashed this phone during a switch scan, and are never written again
     e.g.,
       acc -sb (list them)

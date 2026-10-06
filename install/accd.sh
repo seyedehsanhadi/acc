@@ -3147,6 +3147,7 @@ if ! $_INIT; then
     cc=$(_vf_rd "$_vfCC") || cc=
 
     if [ -n "${_vfOn-}" ]; then
+      if [ -f $dataDir/.vfloat-off ]; then vfloat_restore "turned off by the user"; return 0; fi
       if _le_resume_cap 2>/dev/null; then vfloat_restore "charging resumed"; return 0; fi
       if [ "$cap" -gt $(( stop + 1 )) ] 2>/dev/null; then
         true > $TMPDIR/.vf-skip 2>/dev/null || :
