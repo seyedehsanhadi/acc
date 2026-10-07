@@ -2602,6 +2602,10 @@ if ! $_INIT; then
       now=$(date +%s)
       [ $(( now - ${_cdthrEaseT:-0} )) -ge ${cdthrSettle:-15} ] 2>/dev/null || return 0
       n=$(( v + 2 ))
+      if [ "$n" -le 7 ] && _fs_unsafe "cooldown throttle eased: cool_down <- $n"; then
+        [ -n "${_cdthrHeld-}" ] || { _cdthrHeld=1; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle held at $v until this fast charge ends: easing to $n has dropped fast charge on this phone before" || :; }
+        return 0
+      fi
       if [ "$n" -le 7 ] && echo "$n" > "$_cdthrN" 2>/dev/null && { read -r r < "$_cdthrN"; } 2>/dev/null && [ "$r" = "$n" ]; then
         command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle eased: cool_down <- $n (was $v)" || :
         _cdthrSet=$n; _cdthrEaseT=$now

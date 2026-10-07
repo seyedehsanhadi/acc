@@ -103,4 +103,12 @@ why() { ( TMPDIR=$W; : > "$W/log"; _wlog() { echo "$*" >> "$W/log"; }
 case "$(why)" in "fast charge ended (last fast-charge chip message: VOOC_NOTIFY_NORMAL_TEMP_FULL)") ok "RMX3370: the phone's own end of fast charge is named in the ledger";; *) no "end of fast charge not named: $(why)";; esac
 grep -q '_cdthr_gone && { _cdthr_why;' "$AD" && ok "every place the throttle sees fast charge gone records why" || no "drop path does not call _cdthr_why"
 
+ease() { echo 5 > "$W/cd"; rm -f "$W/data/.fs-learned"; [ -z "$1" ] || printf '2	%s
+' "$1" > "$W/data/.fs-learned"
+  ( TMPDIR=$W; dataDir=$W/data; _cdthrN=$W/cd; _cdthrSet=5; _cdthrEaseT=0
+    _wlog() { :; }; present() { return 0; }; _cdthr_live() { return 0; }
+    eval "$FNS"; _cdthr_release; echo "set=$_cdthrSet node=$(cat "$W/cd")" ); }
+[ "$(ease)" = "set=7 node=7" ] && ok "the pack cooled: the throttle eases one step" || no "ease step: $(ease)"
+[ "$(ease "cooldown throttle eased: cool_down <- 7")" = "set=5 node=5" ] && ok "RMX3370: an ease step that dropped fast charge twice before is not taken again" || no "learned ease step taken again: $(ease "cooldown throttle eased: cool_down <- 7")"
+
 fin
