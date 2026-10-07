@@ -31,12 +31,10 @@ until [ .$(getprop init.svc.bootanim 2>/dev/null) = .stopped ] \
 done
 unset _bootwait
 $slept && sleep 60
-unset slept
 
 mkdir -p $TMPDIR $dataDir
 export dataDir domain execDir id TMPDIR
 . $execDir/setup-busybox.sh
-. $execDir/release-lock.sh
 # rc21: archive the PREVIOUS boot's reboot evidence (pstore/bootreason) to a persistent rolling log, so
 # a reboot stays debuggable whenever the user later collects diagnostics -- pstore/last_kmsg are single-
 # slot and wiped each boot, logcat too. Backgrounded + timeboxed so it can never delay the daemon start.
@@ -46,6 +44,12 @@ export dataDir domain execDir id TMPDIR
 [ -f $execDir/reboot-archive.sh ] && ( timeout -k 3 8 sh $execDir/reboot-archive.sh >/dev/null 2>&1 & ) 2>/dev/null || :
 [ ".$1" = .-x ] && touch $dataDir/disable
 _svcup() { pgrep -f "$execDir/${id}d.sh" >/dev/null 2>&1 && ! (flock -n 0) <>$TMPDIR/$id.lock 2>/dev/null; }
+if $slept && _svcup; then
+  echo "$(date +%s) $(date +%F_%T) boot: daemon already running, kept" >> $dataDir/logs/daemon-events.log 2>/dev/null || :
+  exit 0
+fi
+unset slept
+. $execDir/release-lock.sh
 _svcw=0
 until (flock -n 0) <>$TMPDIR/$id.lock 2>/dev/null || [ $_svcw -ge 30 ]; do
   sleep 1
