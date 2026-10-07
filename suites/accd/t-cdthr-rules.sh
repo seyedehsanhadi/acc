@@ -37,7 +37,8 @@ rm -rf $W; mkdir -p $W/t $W/d/logs
   echo 'warn_once_per(){ :; }'
   echo 'temperature=(38 42 37 55); cooldownRatio=(6 3)'
   sed -n '/^_wlog() {/,/^}/p' "$ARM/misc-functions.sh"
-  for f in _fs_watch _fs_unsafe _cdthr_rank _cdthr_gone _cdthr_release _cdthr_cycle; do sed -n "/^  $f() {/,/^  }/p" "$ARM/accd.sh"; done
+  echo 'chmod(){ :; }; stat(){ echo 644; }'
+  for f in _fs_watch _fs_unsafe _cdthr_rank _cdthr_gone _cdthr_lock _cdthr_unlock _cdthr_release _cdthr_cycle; do sed -n "/^  $f() {/,/^  }/p" "$ARM/accd.sh"; done
 } > $W/lib.sh
 . $W/lib.sh
 for f in _fs_watch _fs_unsafe _cdthr_release _cdthr_cycle _cdthr_gone; do command -v $f >/dev/null 2>&1 || no "accd.sh has no $f"; done
