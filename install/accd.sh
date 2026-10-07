@@ -2587,23 +2587,15 @@ if ! $_INIT; then
     ! _cdthr_live
   }
 
-  _cdthr_lock() {
-    local m=
-    [ ! -f $dataDir/.cdthr-nolock ] && [ ! -f $TMPDIR/.cdthr-mode ] || return 0
-    m=$(stat -c %a "$_cdthrN" 2>/dev/null) || return 0
-    echo "$m $_cdthrN" > $TMPDIR/.cdthr-mode 2>/dev/null && chmod 0444 "$_cdthrN" 2>/dev/null || rm -f $TMPDIR/.cdthr-mode
-  }
-
-  _cdthr_unlock() {
-    local m= n=
-    { read -r m n < $TMPDIR/.cdthr-mode; } 2>/dev/null || return 0
-    [ -z "$n" ] || chmod "$m" "$n" 2>/dev/null || :
-    rm -f $TMPDIR/.cdthr-mode
+  _cdthr_why() {
+    local r=
+    r=$(dmesg 2>/dev/null | tail -n 400 | grep -o 'VOOC_NOTIFY_[A-Z_]*' | tail -n 1)
+    command -v _wlog >/dev/null 2>&1 && _wlog "fast charge ended${r:+ (last fast-charge chip message: $r)}" || :
   }
 
   _cdthr_release() {
     local v= n= r= now=
-    [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrN:-}" ] || { _cdthr_unlock; _cdthrSet=0; _cdthrT=; _cdthrEaseT=; return 0; }
+    [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrN:-}" ] || { _cdthrSet=0; _cdthrT=; _cdthrEaseT=; return 0; }
     { read -r v < "$_cdthrN"; } 2>/dev/null || :
     if [ "${1-}" != now ] && [ "$v" = "$_cdthrSet" ] && present 2>/dev/null && _cdthr_live; then
       now=$(date +%s)
@@ -2620,7 +2612,6 @@ if ! $_INIT; then
       fi
     fi
     _cdthrHeld=
-    _cdthr_unlock
     if [ "$v" = "$_cdthrSet" ]; then
       echo 0 > "$_cdthrN" 2>/dev/null || :
       command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle released: cool_down <- 0 (was $v)" || :
@@ -2640,7 +2631,7 @@ if ! $_INIT; then
     [ -n "$_cdthrN" ] && [ ! -f $TMPDIR/.cdthr-bad ] || return 1
     if ! _cdthr_live; then
       [ "${_cdthrSet:-0}" != 0 ] || return 1
-      _cdthr_gone && { _cdthr_release now; return 1; }
+      _cdthr_gone && { _cdthr_why; _cdthr_release now; return 1; }
     fi
     t=$(temp_now)
     case "${t:-x}" in ''|*[!0-9-]*) return 1;; esac
@@ -2672,10 +2663,9 @@ if ! $_INIT; then
       [ "$v" = "$want" ] || { true > $TMPDIR/.cdthr-bad; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down did not accept $want (reads $v) - not using the throttle for this plug" || :; return 1; }
       command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down <- $want at $((t / 10)).$((t % 10))C (fast charge kept on)" || :
       _cdthrSet=$want; _cdthrEaseT=$(date +%s)
-      _cdthr_lock
       sleep 5
       if _cdthr_gone; then
-        _cdthr_unlock
+        _cdthr_why
         echo 0 > "$_cdthrN" 2>/dev/null || :
         _cdthrSet=0; _cdthrT=; _cdthrEaseT=
         true > $TMPDIR/.cdthr-bad 2>/dev/null || :
@@ -2690,7 +2680,7 @@ if ! $_INIT; then
     while [ "$left" -gt 0 ]; do
       present 2>/dev/null || { _cdthr_release; return 0; }
       _fs_watch
-      _cdthr_gone && return 0
+      _cdthr_gone && { _cdthr_why; _cdthr_release now; return 0; }
       sleep 3; left=$(( left - 3 ))
       flight_rec cd-thr || :
       v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
@@ -2705,7 +2695,7 @@ if ! $_INIT; then
                  fi;;
       esac
       if echo "$want" > "$_cdthrN" 2>/dev/null; then
-        [ -n "$r" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v$([ -f $TMPDIR/.cdthr-mode ] && echo ' through the read-only lock'), restored $want" || :; }
+        [ -n "$r" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v, restored $want" || :; }
         r=1; _cdthrSet=$want; _cdthrEaseT=$(date +%s)
       fi
     done
