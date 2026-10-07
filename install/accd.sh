@@ -1268,7 +1268,7 @@ if ! $_INIT; then
       _pgLast=$_pgNow
 
       if ! present 2>/dev/null; then
-        rm -f $TMPDIR/.hvcontract $TMPDIR/.cdthr-bad 2>/dev/null || :
+        rm -f $TMPDIR/.hvcontract $TMPDIR/.cdthr-bad $TMPDIR/.mcwr-* 2>/dev/null || :
         _cdthr_release
         # rc23e: the collapse-recovery budget is per PLUG, exactly like the latch it relieves. Cleared
         # here so a genuine collapse on a later plug can still be repaired, and so the zero-run counter

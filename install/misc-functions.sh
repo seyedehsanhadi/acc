@@ -148,7 +148,7 @@ apply_on_plug() {
   local value=
   local default=
   local arg=${1:-value}
-  local _rk= _rv= _rc= _lv= _tv= _fvForce=false _rq= _rqc= _rqn= _rqfcc=false
+  local _rk= _rv= _rc= _lv= _tv= _fvForce=false _rq= _rqc= _rqn= _rqfcc=false _wk= _wo= _wn=
 
   if [ "$arg" = value ] && [ -z "${exitCode_-}" ] && [ -f "$TMPDIR/.mcc-custom" ]; then
     case " ${chargingSwitch[*]-} " in
@@ -164,6 +164,24 @@ apply_on_plug() {
            _lv=; { read -r _lv < "$_rq"; } 2>/dev/null || :
            [ ".$_lv" != .0 ] || { write 1 $_rq 0 && touch $TMPDIR/.restrict-chg-own || :; _lv=; { read -r _lv < "$_rq"; } 2>/dev/null || :; }
            [ ".$_lv" = .1 ] && _rqfcc=true
+           if $_rqfcc; then
+             if [ -f $dataDir/.restrict-nobind ]; then
+               _rqfcc=false
+             elif ${isAccd:-false} && [ "$(read_status 2>/dev/null)" = Charging ]; then
+               _se_ma "$(current_now 2>/dev/null)"
+               if [ "${_sema:-null}" != null ] && [ "${_sema#-}" -gt $(( _rqc / 1000 * 5 / 4 + 100 )) ] 2>/dev/null; then
+                 _wn=0; { read -r _wn < $TMPDIR/.rq-over; } 2>/dev/null || :
+                 _wn=$(( ${_wn:-0} + 1 )); echo $_wn > $TMPDIR/.rq-over 2>/dev/null || :
+                 if [ $_wn -ge 3 ]; then
+                   echo "battery ${_sema#-} mA with restrict_cur at $_rqc" > $dataDir/.restrict-nobind 2>/dev/null || :
+                   command -v _wlog >/dev/null 2>&1 && _wlog "restrict_cur does not hold the battery current on this phone (${_sema#-} mA at a ${_rqc} uA limit); capping through the input nodes instead" || :
+                   _rqfcc=false
+                 fi
+               else
+                 rm -f $TMPDIR/.rq-over 2>/dev/null || :
+               fi
+             fi
+           fi
            break
          done;;
     esac
@@ -297,6 +315,31 @@ apply_on_plug() {
       case ${_rc:-0} in ''|*[!0-9]*) _rc=0;; esac
       [ "$_rv" = "$value" ] && [ $_rc -ge 5 ] && [ $((_rc % 8)) -ne 0 ] && continue
     fi
+    if [ "$arg" = value ] && [ -z "${exitCode_-}" ]; then
+      case "$file" in
+        */qcom-battery/restrict_c*|*/pmic-votable/*) ;;
+        *) case " ${maxChargingCurrent[*]-} ${maxChargingVoltage[*]-} " in
+             *" $entry "*)
+               _wk=$TMPDIR/.mcwr-${file//\//_}
+               _wo=; { read -r _wo < "$_wk"; } 2>/dev/null || :
+               _lv=; { read -r _lv < "$file"; } 2>/dev/null || :
+               case "${_lv:-x}:${value:-x}:${_wo:-x}" in
+                 *[!0-9:]*) ;;
+                 *) _wn=0; { read -r _wn < "$_wk.n"; } 2>/dev/null || :
+                    case ${_wn:-0} in ''|*[!0-9]*) _wn=0;; esac
+                    if [ $(( _lv - value )) -le $(( value / 20 )) ] && [ $(( value - _lv )) -le $(( value / 20 )) ]; then
+                      rm -f "$_wk.n" 2>/dev/null || :
+                    elif [ "$_wo" = "$value" ]; then
+                      _wn=$(( _wn + 1 )); echo $_wn > "$_wk.n" 2>/dev/null || :
+                      [ $_wn -ne 5 ] || ! ${isAccd:-false} || ! command -v warn_once_per >/dev/null 2>&1 \
+                        || warn_once_per mcwr-${file##*/} 21600 "ACC: the phone puts ${file##*/} back to $_lv every time ACC sets $value, so ACC stops rewriting it. That limit cannot be held through this node on this phone." || :
+                      [ $_wn -lt 5 ] || [ $(( _wn % 8 )) -eq 0 ] || continue
+                    fi;;
+               esac
+               echo "$value" > "$_wk" 2>/dev/null || :;;
+           esac;;
+      esac
+    fi
 
     # rc22: on a RESTORE, never LOWER a live value. The "default" is a snapshot taken whenever the
     # control files were first identified. Taken on a computer's USB port that snapshot is 500000,
@@ -399,7 +442,7 @@ apply_on_plug() {
   fi
 
   # rc21 bug 2: a restore clears all reject state so the next cap starts fresh.
-  [ "$arg" = value ] || { rm -f $TMPDIR/.mccrej-* $TMPDIR/.mccw-* 2>/dev/null || :; return 0; }
+  [ "$arg" = value ] || { rm -f $TMPDIR/.mccrej-* $TMPDIR/.mccw-* $TMPDIR/.mcwr-* 2>/dev/null || :; return 0; }
 
   # rc21 bug 2 bookkeeping: after the writes settle, learn which mcc nodes held.
   # A node that reverted grows its per-target reject count (feeding the skip
