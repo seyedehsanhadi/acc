@@ -8,6 +8,7 @@
 _dev=/data/adb/vr25/acc-data/logs/daemon-events.log
 [ "$(wc -l < $_dev 2>/dev/null || echo 0)" -lt 400 ] 2>/dev/null || { tail -200 $_dev > $_dev.$$ && mv -f $_dev.$$ $_dev; } 2>/dev/null || :
 echo "$(date +%s) $(date +%F_%T) start pid=$$ args=[${*:-}] ver=$(sed -n s/versionCode=//p $execDir/module.prop 2>/dev/null) boot_s=$(cut -d. -f1 /proc/uptime)" >> $_dev 2>/dev/null || :
+rm -f $TMPDIR/.handover 2>/dev/null || :
 
 
 # rc21: the daemon runs under `set -u`, so touching an unset variable is fatal -- and these come
@@ -755,7 +756,7 @@ if ! $_INIT; then
     # rc22: ...and the same applies to a THERMAL pause. Resuming here because the level happens to
     # sit below pause_capacity hands back an uncapped charge on a pack that is over max_temp, with
     # no daemon left to pause it again. See _temp_hold.
-    if _ge_pause_cap 2>/dev/null || _temp_hold 2>/dev/null; then :; else apply_on_plug default; enable_charging; fi
+    if _ge_pause_cap 2>/dev/null || _temp_hold 2>/dev/null; then :; else [ -f $TMPDIR/.handover ] || apply_on_plug default; enable_charging; fi
     if [[ "$exitCode" = @(1|2|7|127) ]]; then
       . $execDir/logf.sh
       logf --export

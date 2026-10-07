@@ -66,7 +66,7 @@ daemon_ctrl() {
       # Harmless where service.sh releases again: release-lock is a pkill plus an unlink, both
       # idempotent. Guarded on `restart` because `start` above has already established there is no
       # live daemon to release.
-      [ "${1-}" = restart ] && . $execDir/release-lock.sh || :
+      [ "${1-}" = restart ] && { touch $TMPDIR/.handover 2>/dev/null || :; . $execDir/release-lock.sh; } || :
       if command -v setsid >/dev/null 2>&1; then
         setsid $TMPDIR/accd $config </dev/null >/dev/null 2>&1 &
       elif command -v start-stop-daemon >/dev/null 2>&1; then

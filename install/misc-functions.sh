@@ -271,6 +271,22 @@ apply_on_plug() {
       esac
     fi
 
+    if [ "$arg" = default ] && [ -n "${maxChargingCurrent[0]-}" ]; then
+      case "$file" in
+        */qcom-battery/restrict_c*) ;;
+        *current*)
+          case " ${maxChargingCurrent[*]-} " in
+            *" $entry "*)
+              _lv=; { read -r _lv < "$file"; } 2>/dev/null || :
+              _ow=$value; { read -r _ow < "$TMPDIR/.mccw-${file//\//_}"; } 2>/dev/null || :
+              case "${_lv:-x}:${_ow:-x}" in
+                *[!0-9:]*) ;;
+                *) [ $(( _lv - _ow )) -le 50000 ] && [ $(( _ow - _lv )) -le 50000 ] || continue;;
+              esac;;
+          esac;;
+      esac
+    fi
+
     if [ "$arg" = value ] && [ -z "${exitCode_-}" ]; then
       _rk=$TMPDIR/.mccrej-${file//\//_}
       if [ -f "$_rk" ]; then

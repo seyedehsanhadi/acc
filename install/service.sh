@@ -49,6 +49,7 @@ if $slept && _svcup; then
   exit 0
 fi
 unset slept
+touch $TMPDIR/.handover 2>/dev/null || :
 . $execDir/release-lock.sh
 _svcw=0
 until (flock -n 0) <>$TMPDIR/$id.lock 2>/dev/null || [ $_svcw -ge 30 ]; do

@@ -31,12 +31,12 @@ run(){
     echo "TMPDIR=$W/t"
     echo "PS=$W/ps"
     echo 'applyOnPlug=(); maxChargingVoltage=(); chargingSwitch=()'
-    if [ "${4:-value}" = value ]; then echo "maxChargingCurrent=($(( $2 / 1000 )) $N::$2::5000000)"
+    if [ "${4:-value}" != default ]; then echo "maxChargingCurrent=($(( $2 / 1000 )) $N::$2::5000000)"
     else echo 'maxChargingCurrent=()'; fi
     echo 'write(){ _v=$(eval echo $1); echo "$_v" > "$2"; }'
     echo '_wlog(){ :; }; warn_once_per(){ :; }'
     sed -n '/^apply_on_plug() {/,/^}/p' "$ARM/misc-functions.sh"
-    echo "apply_on_plug ${4:-value} >/dev/null 2>&1"
+    echo "apply_on_plug $([ "${4:-value}" = stop ] && echo default || echo ${4:-value}) >/dev/null 2>&1"
   } > $W/run.sh
   /system/bin/sh $W/run.sh 2>$W/stderr
   cat $W/ps/$N
@@ -49,5 +49,9 @@ is "3 ACC's own earlier 3 A cap: raising the cap to 4 A follows"           40000
 is "4 3 A the phone chose (not ACC's): a 4 A cap leaves it alone"          3000000 3000000 4000000 4000000
 is "5 already exactly at the cap: unchanged"                               4000000 4000000 4000000 ""
 is "6 releasing the cap still lifts the node"                              5000000 4000000 4000000 4000000 default
+is "7 daemon stop: ACC's own 4 A is lifted"                                5000000 4000000 4000000 4000000 stop
+is "8 daemon stop: 2.5 A the phone holds itself is not raised"             2500000 2500000 4000000 "" stop
+is "9 daemon stop after an rc25 upgrade: ACC's 4 A without a marker lifts"  5000000 4000000 4000000 "" stop
+is "10 daemon stop: the phone lowered ACC's 4 A to 2 A, left at 2 A"       2000000 2000000 4000000 4000000 stop
 
 fin

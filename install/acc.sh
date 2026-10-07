@@ -61,6 +61,7 @@ daemon_ctrl() {
         # release the running daemon's lock FIRST: exec'ing accd without this leaves the old
         # daemon holding acc.lock, so the new accd hits `flock -n 0 || exit 13` in acquire-lock
         # and dies instantly while the stale daemon keeps running (restart silently no-op'd).
+        touch $TMPDIR/.handover 2>/dev/null || :
         . $execDir/release-lock.sh
         print_restarted
       else
