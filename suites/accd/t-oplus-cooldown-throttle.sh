@@ -29,6 +29,8 @@ trap 'rm -rf "$W"' EXIT
 run() {
   _node0=$1; _live=$2; _livepost=$3; _temps=$4; _pause=$5; _cycles=$6
   echo "$_node0" > "$W/cd"; rm -f "$W/bad" "$W/log" "$W/.cdthr-bad"
+  rm -f "$W/data/.fs-learned"; [ -z "${LEARN:-}" ] || printf '2	%s
+' "$LEARN" > "$W/data/.fs-learned"
   if [ "${OPT:-on}" = on ]; then : > "$W/.fcguard-off"; else rm -f "$W/.fcguard-off"; fi
   (
     TMPDIR=$W; dataDir=$W/data; _cdthrN=$W/cd; _cdthrSet=${SET0:-0}; _cdthrT=${T0:-}
@@ -110,5 +112,10 @@ ease() { echo 5 > "$W/cd"; rm -f "$W/data/.fs-learned"; [ -z "$1" ] || printf '2
     eval "$FNS"; _cdthr_release; echo "set=$_cdthrSet node=$(cat "$W/cd")" ); }
 [ "$(ease)" = "set=7 node=7" ] && ok "the pack cooled: the throttle eases one step" || no "ease step: $(ease)"
 [ "$(ease "cooldown throttle eased: cool_down <- 7")" = "set=5 node=5" ] && ok "RMX3370: an ease step that dropped fast charge twice before is not taken again" || no "learned ease step taken again: $(ease "cooldown throttle eased: cool_down <- 7")"
+
+r=$(SET0=3 T0=385 ROMW=7 run 3 1 1 "385" below 1)
+case "$r" in "rc=0 set=7 node=7 bad=no") ok "a weaker level the phone sets while the pack is not heating is followed";; *) no "follow 7: $r";; esac
+r=$(LEARN="cooldown throttle eased: cool_down <- 7" SET0=3 T0=385 ROMW=7 run 3 1 1 "385" below 1)
+case "$r" in "rc=0 set=1 node=1 bad=no") ok "RMX3370 screen-off: a level that ended fast charge before is never followed, ACC's level is restored";; *) no "followed a learned-unsafe level: $r";; esac
 
 fin

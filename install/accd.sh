@@ -2650,9 +2650,9 @@ if ! $_INIT; then
     v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
     if [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ]; then
       case "$v" in
-        [1-7]) if [ "${_cdthrSet:-0}" != 0 ] && [ "$v" != "$_cdthrSet" ] && [ -n "${_cdthrT:-}" ] && [ "$t" -le "$_cdthrT" ]; then
+        [1-7]) if [ "${_cdthrSet:-0}" != 0 ] && [ "$v" != "$_cdthrSet" ] && [ -n "${_cdthrT:-}" ] && [ "$t" -le "$_cdthrT" ]                  && ! _fs_unsafe "cooldown throttle eased: cool_down <- $v"; then
                  command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v while the pack is not heating - following it" || :
-                 want=$v; _cdthrSet=$v; f=1
+                 want=$v; _cdthrSet=$v; f=$v
                fi;;
       esac
     fi
@@ -2693,9 +2693,9 @@ if ! $_INIT; then
       t=$(temp_now)
       case "$v:${t:-x}" in
         [1-7]:*[!0-9-]*|[1-7]:) ;;
-        [1-7]:*) if [ "$t" -le "$_cdthrT" ]; then
-                   [ "$f" = 1 ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v while the pack is not heating - following it" || :; }
-                   f=1; want=$v; _cdthrSet=$v
+        [1-7]:*) if [ "$t" -le "$_cdthrT" ] && ! _fs_unsafe "cooldown throttle eased: cool_down <- $v"; then
+                   [ "$f" = "$v" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v while the pack is not heating - following it" || :; }
+                   f=$v; want=$v; _cdthrSet=$v
                    continue
                  fi;;
       esac
