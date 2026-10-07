@@ -529,7 +529,9 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         if (NF>=15 && $13!="") { lp=$13+0; lm=$14+0; ls=$15+0; known=1 }
         else if (CM>0 && ts>=CM) { lp=pcap+0; lm=mt+0; ls=st+0; known=1 }
         else { known=0; unk++ }
-        if (known && charging && lp>0 && cap>lp) over++
+        ovch = (known && charging && lp>0 && cap>lp)
+        if (ovch && prevovch) over++
+        prevovch = ovch
         if (raw ~ /^-?[0-9]+$/ && raw != "") {
           tc = (raw+0 >= 100 || raw+0 <= -100) ? (raw+0)/10 : raw+0
           if (tc<tmin) tmin=tc; if (tc>tmax) tmax=tc

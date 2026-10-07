@@ -22,8 +22,8 @@ run(){ awk -F, -v T="45 50 40 60" -v C="4 101 40 60 false" -v CM="$1" -v FL="$2"
 printf '%s\n' "100,75,1000,Charging,1,1,false,loop,5,1,U,300,80,50,60" \
   "101,61,1000,Charging,1,1,false,loop,5,1,U,300,60,50,60" \
   "102,62,1000,Charging,1,1,false,loop,5,1,U,300,60,50,60" > "$T/new.log"
-run 999999 "$T/new.log" | grep -q 'in force at the time on 2 samples' \
-  && ok "75% under an 80% limit is not a breach; 61/62% under 60% are" \
+run 999999 "$T/new.log" | grep -q 'in force at the time on 1 samples' \
+  && ok "75% under an 80% limit is not a breach; 62% still charging a loop after 61% is" \
   || no "per-line pause_capacity not honoured: $(run 999999 "$T/new.log" | grep limit)"
 
 printf '%s\n' "100,75,1000,Charging,1,1,false,loop,5,1,U,300" \
@@ -46,5 +46,11 @@ printf '%s\n' "100,40,-3000,Charging,1,1,false,loop,8,1,U,510,60,50,60" \
 run 999999 "$T/hot2.log" | grep -q 'STILL CHARGING a loop later on 1' \
   && ok "two hot charging samples in a row are still reported" \
   || no "real thermal defect not reported"
+printf '%s\n' "100,86,-3700,Charging,1,1,false,loop,8,1,U,340,87,37,44" \
+  "104,88,-3747,Charging,1,1,false,loop,8,1,U,340,87,37,44" \
+  "138,88,93,Discharging,0,1,true,loop,8,1,U,340,87,37,44" > "$T/jump.log"
+run 999999 "$T/jump.log" | grep -q 'never charged past' \
+  && ok "munch: the gauge jumped 86 -> 88 past an 87% limit and the next loop cut - the limit held" \
+  || no "gauge jump paused on the next loop reported as a breach: $(run 999999 "$T/jump.log" | grep limit)"
 rm -rf "$T"
 fin
