@@ -148,7 +148,7 @@ apply_on_plug() {
   local value=
   local default=
   local arg=${1:-value}
-  local _rk= _rv= _rc= _lv= _tv= _fvForce=false _rq= _rqc= _rqn= _rqfcc=false _wk= _wo= _wn=
+  local _rk= _rv= _rc= _lv= _tv= _fvForce=false _rq= _rqc= _rqn= _rqfcc=false _wk= _wo= _wn= _wt= _vb=
 
   if [ "$arg" = value ] && [ -z "${exitCode_-}" ] && [ -f "$TMPDIR/.mcc-custom" ]; then
     case " ${chargingSwitch[*]-} " in
@@ -236,6 +236,20 @@ apply_on_plug() {
     case "$file" in */pmic-votable/FV/force_*) _fvForce=true;; *) _fvForce=false;; esac
     value=${2-}
     default=${3:-${2-}}
+    if [ "$arg" = value ] && [ -f $dataDir/.restrict-nobind ]; then
+      case " ${maxChargingCurrent[*]-} " in
+        *" $entry "*)
+          case "$file" in
+            */usb/current_max|*/tcpm-source-psy-*/current_max|*/pc_port/current_max|*/dc/current_max) continue;;
+            */input_current_max|*/input_current_settled|*/input_current_limit|*/main/current_max)
+              _vb=$(_vbus_mv 2>/dev/null) || _vb=
+              case "${_vb:-x}:${value:-x}" in
+                *[!0-9:]*) ;;
+                *) [ "$_vb" -le 4400 ] || value=$(( value * 4400 / _vb / 50000 * 50000 ));;
+              esac;;
+          esac;;
+      esac
+    fi
 
     # rc21 bug 2: back off a node the firmware will not let hold its value. Some
     # control files are owned by charger/USB negotiation (usb/current_max and the
@@ -327,7 +341,8 @@ apply_on_plug() {
                  *[!0-9:]*) ;;
                  *) _wn=0; { read -r _wn < "$_wk.n"; } 2>/dev/null || :
                     case ${_wn:-0} in ''|*[!0-9]*) _wn=0;; esac
-                    if [ $(( _lv - value )) -le $(( value / 20 )) ] && [ $(( value - _lv )) -le $(( value / 20 )) ]; then
+                    _wt=$(( value / 20 )); case "$file" in *volt*) _wt=$(( value / 100 ));; esac
+                    if [ $(( _lv - value )) -le $_wt ] && [ $(( value - _lv )) -le $_wt ]; then
                       rm -f "$_wk.n" 2>/dev/null || :
                     elif [ "$_wo" = "$value" ]; then
                       _wn=$(( _wn + 1 )); echo $_wn > "$_wk.n" 2>/dev/null || :
@@ -477,6 +492,9 @@ apply_on_plug() {
     _rk=$TMPDIR/.mccrej-${file//\//_}
     if $_rqfcc; then
       case "$file" in */qcom-battery/restrict_cur|*/current_max|*/input_current*) [ ! -f "$_rk" ] || rm -f "$_rk"; continue;; esac
+    fi
+    if [ -f $dataDir/.restrict-nobind ]; then
+      case "$file" in */usb/current_max|*/tcpm-source-psy-*/current_max|*/pc_port/current_max|*/dc/current_max) [ ! -f "$_rk" ] || rm -f "$_rk"; continue;; esac
     fi
     _cv=$(cat "$file" 2>/dev/null)
     _held=false
