@@ -115,6 +115,20 @@ touch $W/unplugged; pass 30 0
 reset; unset _vfSeed; echo "10-06 18:32:28 window 616s: battery 5 mA at 4060 mV, holding" > $W/d/logs/vfloat.log; hold 3 0
 [ -f $W/d/.vfloat-learned ] && [ "$(cat $FV)" = 4060000 ] && ok "coral upgrade: a float that held on an older build is learned from vfloat.log" || no "existing holding record not learned (fv=$(cat $FV))"
 
+reset; unset _vfSeed; echo "4060 mV at 67%" > $W/d/.vfloat-learned; echo 4088000 > $VB; hold 3 0
+[ "$(cat $FV)" = 4060000 ] && ok "coral 10-08: right after charging the pack reads 4088 mV; a learned engage starts at the 4060 mV that held, not above rest" || no "learned engage started above the voltage that held (fv=$(cat $FV))"
+
+reset; unset _vfSeed; echo "4060 mV at 80%" > $W/d/.vfloat-learned; echo 4088000 > $VB; hold 3 0
+[ "$(cat $FV)" = 4080000 ] && ok "a voltage learned at another charge level is not used" || no "learned voltage from 80% applied at 67% (fv=$(cat $FV))"
+
+reset; unset _vfSeed; echo "from vfloat.log" > $W/d/.vfloat-learned
+printf '%s\n' "10-07 23:10:20 engaged at 66%: the hold lost 7 mAh in 10 min (41 mA); resting 4057 mV (20 samples); float 4050 mV, 1000 mA; phone's own: 4400000 uV / 0 uA" "10-07 23:58:58 window 707s: battery 0 mA at 4060 mV, holding" > $W/d/logs/vfloat.log
+vfloat_step
+[ "$(cat $W/d/.vfloat-learned)" = "4060 mV at 66%" ] && ok "coral upgrade: the holding voltage and level come back from vfloat.log" || no "learned voltage not recovered: $(cat $W/d/.vfloat-learned)"
+
+engage; hold 21 0; _vfTgt=4050000; _vfAct=4050000; echo 4050000 > $FV; hold 21 0
+[ "$(cat $W/d/.vfloat-learned)" = "4050 mV at 67%" ] && ok "every holding window refreshes the learned voltage" || no "learned voltage not refreshed: $(cat $W/d/.vfloat-learned)"
+
 reset; unset _vfSeed; echo x > $W/d/.vfloat-learned; echo "rewrote" > $W/d/.vfloat-bad; hold 3 0
 [ "$(cat $FV)" = 4400000 ] && ok "learned never overrides a phone marked bad" || no "learned float engaged on a bad phone"
 

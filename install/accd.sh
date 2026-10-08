@@ -3145,9 +3145,17 @@ if ! $_INIT; then
   }
 
   vfloat_step() {
-    local now cap stop cc v t d el a b ocv n
+    local now cap stop cc v t d el a b ocv n lm lc lx
     _vf_nodes || return 0
-    [ -n "${_vfSeed-}" ] || { _vfSeed=1; [ -f $dataDir/.vfloat-learned ] || ! grep -q ', holding$' $dataDir/logs/vfloat.log 2>/dev/null || echo "from vfloat.log" > $dataDir/.vfloat-learned 2>/dev/null || :; }
+    if [ -z "${_vfSeed-}" ]; then
+      _vfSeed=1
+      if ! grep -q ' mV at ' $dataDir/.vfloat-learned 2>/dev/null && grep -q ', holding$' $dataDir/logs/vfloat.log 2>/dev/null; then
+        lm=$(sed -n 's/.* at \([0-9]*\) mV, holding$/\1/p' $dataDir/logs/vfloat.log 2>/dev/null | tail -n 1)
+        lc=$(sed -n 's/.*engaged at \([0-9]*\)%.*/\1/p' $dataDir/logs/vfloat.log 2>/dev/null | tail -n 1)
+        if [ -n "$lm" ] && [ -n "$lc" ]; then echo "$lm mV at $lc%" > $dataDir/.vfloat-learned 2>/dev/null || :
+        else [ -f $dataDir/.vfloat-learned ] || echo "from vfloat.log" > $dataDir/.vfloat-learned 2>/dev/null || :; fi
+      fi
+    fi
     now=$(date +%s)
     if [ -z "${_vfOn-}" ] && [ -f $dataDir/.vfloat-stock ]; then vfloat_restore "left over from an earlier run"; fi
     if ! present 2>/dev/null || ! online 2>/dev/null; then
@@ -3205,7 +3213,8 @@ if ! $_INIT; then
       else
         [ "$el" -ge 600 ] || return 0
         _vf_log "window ${el}s: battery $(( d * 3600 / el / 1000 )) mA at $(( _vfAct / 1000 )) mV, holding"
-        [ -f $dataDir/.vfloat-learned ] || { echo "$(( _vfAct / 1000 )) mV at $cap%" > $dataDir/.vfloat-learned 2>/dev/null && _vf_log "learned: this phone's hold needs the float, later plugs engage it without the 10 min drain test" || :; }
+        [ -f $dataDir/.vfloat-learned ] || _vf_log "learned: this phone's hold needs the float, later plugs engage it without the 10 min drain test"
+        echo "$(( _vfAct / 1000 )) mV at $cap%" > $dataDir/.vfloat-learned 2>/dev/null || :
         _vfC0=$cc; _vfT0=$now; _vfCeilT=
         return 0
       fi
@@ -3241,6 +3250,12 @@ if ! $_INIT; then
     a=$(_vf_rd "$_vfFV") || { _vfObs=; return 0; }
     b=$(_vf_rd "$_vfFCC") || b=0
     _vfTgt=$(( ocv / 10000 * 10000 ))
+    lm=; lc=; { read -r lm lx lx lc < $dataDir/.vfloat-learned; } 2>/dev/null || :
+    lc=${lc%\%}
+    case "${lm:-x}:${lc:-x}" in
+      *[!0-9:]*) ;;
+      *) [ $(( cap - lc )) -le 1 ] && [ $(( lc - cap )) -le 1 ] && [ $(( lm * 1000 )) -lt "$_vfTgt" ] && _vfTgt=$(( lm * 1000 )) || :;;
+    esac
     [ "$_vfTgt" -le $(( a - 50000 )) ] || _vfTgt=$(( (a - 50000) / 10000 * 10000 ))
     if [ "$_vfTgt" -lt 3600000 ]; then _vfObs=; return 0; fi
     _vfCeil=$(( _vfTgt + 30000 )); [ "$_vfCeil" -le $(( a - 50000 )) ] || _vfCeil=$(( (a - 50000) / 10000 * 10000 ))
