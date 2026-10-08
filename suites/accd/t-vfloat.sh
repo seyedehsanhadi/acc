@@ -126,6 +126,17 @@ printf '%s\n' "10-07 23:10:20 engaged at 66%: the hold lost 7 mAh in 10 min (41 
 vfloat_step
 [ "$(cat $W/d/.vfloat-learned)" = "4060 mV at 66%" ] && ok "coral upgrade: the holding voltage and level come back from vfloat.log" || no "learned voltage not recovered: $(cat $W/d/.vfloat-learned)"
 
+reset; unset _vfSeed; echo "from vfloat.log" > $W/d/.vfloat-learned
+printf '%s\n' "10-07 23:10:20 engaged at 66%: x" "10-07 23:58:58 window 707s: battery 0 mA at 4060 mV, holding" "10-08 00:01:47 released (unplugged): x" \
+  "10-08 09:00:00 engaged at 80%: x" "10-08 09:04:00 window 240s: battery -40 mA, float now 4160 mV" "10-08 09:10:00 released (unplugged): x" > $W/d/logs/vfloat.log
+vfloat_step
+[ "$(cat $W/d/.vfloat-learned)" = "4060 mV at 66%" ] && ok "a later session at 80% that never held does not lend its level to the 66% holding voltage" || no "voltage and level paired across sessions: $(cat $W/d/.vfloat-learned)"
+
+reset; unset _vfSeed; echo "from vfloat.log" > $W/d/.vfloat-learned
+printf '%s\n' "10-07 23:58:58 window 707s: battery 0 mA at 4060 mV, holding" "10-08 00:01:47 released (unplugged): x" > $W/d/logs/vfloat.log
+vfloat_step
+[ "$(cat $W/d/.vfloat-learned)" = "from vfloat.log" ] && ok "a holding line whose engage was trimmed from the log teaches no voltage" || no "voltage learned without its level: $(cat $W/d/.vfloat-learned)"
+
 engage; hold 21 0; _vfTgt=4050000; _vfAct=4050000; echo 4050000 > $FV; hold 21 0
 [ "$(cat $W/d/.vfloat-learned)" = "4050 mV at 67%" ] && ok "every holding window refreshes the learned voltage" || no "learned voltage not refreshed: $(cat $W/d/.vfloat-learned)"
 

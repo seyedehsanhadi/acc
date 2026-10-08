@@ -1011,14 +1011,19 @@ if $SAMPLE; then
   # `read` is 3s. battery/uevent carries every field; input_suspend is not a uevent property, so it
   # is read only where the file exists.
   _SUPN=$_PSB/input_suspend; [ -f "$_SUPN" ] || _SUPN=
-  { echo "${SAMPLE_SECS}s read-only sample (level status current voltage temp input_suspend):"
+  _CHGN=; for _n in charger main main-charger; do [ -f /sys/class/power_supply/$_n/current_now ] && { _CHGN=/sys/class/power_supply/$_n/current_now; break; }; done
+  _INN=; for _n in usb/input_current_now usb/current_now; do [ -f /sys/class/power_supply/$_n ] && { _INN=/sys/class/power_supply/$_n; break; }; done
+  { echo "${SAMPLE_SECS}s read-only sample (level status current voltage temp counter charge_done input_suspend charger-current ${_CHGN:-none} input-current ${_INN:-none}):"
     i=0; while [ $i -lt "$SAMPLE_SECS" ]; do
-      _L= _S= _I= _V= _T=
+      _L= _S= _I= _V= _T= _C= _D= _G= _N=
       while IFS== read -r _k _v; do case "$_k" in
         POWER_SUPPLY_CAPACITY) _L=$_v ;; POWER_SUPPLY_STATUS) _S=$_v ;; POWER_SUPPLY_CURRENT_NOW) _I=$_v ;;
         POWER_SUPPLY_VOLTAGE_NOW) _V=$_v ;; POWER_SUPPLY_TEMP) _T=$_v ;;
+        POWER_SUPPLY_CHARGE_COUNTER) _C=$_v ;; POWER_SUPPLY_CHARGE_DONE) _D=$_v ;;
       esac; done < $_PSB/uevent
-      echo "$(date +%H:%M:%S 2>/dev/null) L=$_L S=$_S I=$_I V=$_V T=$_T sup=${_SUPN:+$(cat $_SUPN 2>/dev/null)}"
+      [ -z "$_CHGN" ] || { read -r _G < $_CHGN; } 2>/dev/null || :
+      [ -z "$_INN" ] || { read -r _N < $_INN; } 2>/dev/null || :
+      echo "$(date +%H:%M:%S 2>/dev/null) L=$_L S=$_S I=$_I V=$_V T=$_T C=$_C D=$_D sup=${_SUPN:+$(cat $_SUPN 2>/dev/null)} chg=$_G in=$_N"
       i=$((i+1)); sleep 1
     done; } > "$STAGE/charging/sample-${SAMPLE_SECS}s.txt"
   man "OK     ${SAMPLE_SECS}s live sample (incl. temperature) -> charging/sample-${SAMPLE_SECS}s.txt"

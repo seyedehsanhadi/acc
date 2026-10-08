@@ -3150,9 +3150,11 @@ if ! $_INIT; then
     if [ -z "${_vfSeed-}" ]; then
       _vfSeed=1
       if ! grep -q ' mV at ' $dataDir/.vfloat-learned 2>/dev/null && grep -q ', holding$' $dataDir/logs/vfloat.log 2>/dev/null; then
-        lm=$(sed -n 's/.* at \([0-9]*\) mV, holding$/\1/p' $dataDir/logs/vfloat.log 2>/dev/null | tail -n 1)
-        lc=$(sed -n 's/.*engaged at \([0-9]*\)%.*/\1/p' $dataDir/logs/vfloat.log 2>/dev/null | tail -n 1)
-        if [ -n "$lm" ] && [ -n "$lc" ]; then echo "$lm mV at $lc%" > $dataDir/.vfloat-learned 2>/dev/null || :
+        lm=$(awk '/engaged at [0-9]+%/ { c=$0; sub(/.*engaged at /,"",c); sub(/%.*/,"",c); next }
+          / released / { c=""; next }
+          /, holding$/ && c!="" { m=$0; sub(/.* at /,"",m); sub(/ mV, holding$/,"",m); p=m" mV at "c"%" }
+          END { if (p!="") print p }' $dataDir/logs/vfloat.log 2>/dev/null)
+        if [ -n "$lm" ]; then echo "$lm" > $dataDir/.vfloat-learned 2>/dev/null || :
         else [ -f $dataDir/.vfloat-learned ] || echo "from vfloat.log" > $dataDir/.vfloat-learned 2>/dev/null || :; fi
       fi
     fi
