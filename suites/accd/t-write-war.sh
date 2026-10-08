@@ -45,13 +45,16 @@ rq(){
   echo 925000 > $W/ps/qcom-battery/restrict_cur; echo 1 > $W/ps/qcom-battery/restrict_chg; echo 3000000 > $W/ps/usb/current_max
   echo 2000000 > $W/ps/usb/input_current_max; echo 3000000 > $W/ps/tcpm-source-psy-usbpd0/current_max
   echo "$1" > $W/curr; : > $W/t/.mcc-custom; : > $W/writes
+  [ -z "${4-}" ] || : > $W/d/.restrict-nobind
   {
     echo "TMPDIR=$W/t; dataDir=$W/d; PS=$W/ps; W=$W"
     echo 'applyOnPlug=(); chargingSwitch=(); maxChargingVoltage=()'
-    echo "maxChargingCurrent=(925 $W/ps/qcom-battery/restrict_cur::925000::1000000 usb/current_max::925000::2000000 usb/input_current_max::925000::650000 tcpm-source-psy-usbpd0/current_max::925000::2000000)"
+    _m=${3:-925}
+    echo "maxChargingCurrent=($_m $W/ps/qcom-battery/restrict_cur::${_m}000::1000000 usb/current_max::${_m}000::2000000 usb/input_current_max::${_m}000::650000 tcpm-source-psy-usbpd0/current_max::${_m}000::2000000)"
     echo 'write(){ _v=$(eval echo $1); [ "$(cat "$2")" = "$_v" ] && return 0; echo "$_v" > "$2"; echo "$2" >> $W/writes; }'
     echo '_wlog(){ :; }; warn_once_per(){ :; }; isAccd=true'
-    echo 'read_status(){ echo Charging; }; current_now(){ cat $W/curr; }; _vbus_mv(){ echo 8800; }'
+    echo 'read_status(){ echo Charging; }; current_now(){ cat $W/curr; }'
+    echo "_vbus_mv(){ echo ${2:-8800}; }"
     sed -n '/^_se_int() {/,/^}/p;/^_se_ma() {/,/^}/p' "$ARM/state-export.sh"
     sed -n '/^apply_on_plug() {/,/^}/p' "$ARM/misc-functions.sh"
     echo 'i=0; while [ $i -lt 4 ]; do apply_on_plug value >/dev/null 2>&1; i=$((i+1)); done'
@@ -63,5 +66,12 @@ r=$(rq 3300000)
 [ "$r" = "usb=3000000 pd=3000000 icl=450000 nobind=yes" ] && ok "bramble: restrict does not bind - the input limit carries the cap at the bus voltage (925 mA battery = 450 mA in at 8.8 V), the PD negotiation nodes are not touched" || no "fallback cap wrong: $r"
 r=$(rq 900000)
 [ "$r" = "usb=3000000 pd=3000000 icl=2000000 nobind=no" ] && ok "Mi A3: restrict_cur holds the battery at the cap - input nodes left alone" || no "binding restrict second-guessed: $r"
+icl(){ r=$(rq 3300000 "$1" "$2" nobind); r=${r#*icl=}; echo ${r%% *}; }
+v=$(icl 8800 925); [ "$v" = 450000 ] && ok "mksh 32-bit math: 925 mA at 8.8 V scales to 450 mA in, not to 0 (test34 wrote 0 and cut the charger input on bramble)" || no "925 mA at 8.8 V wrote icl=$v"
+v=$(icl 5000 925); [ "$v" = 800000 ] && ok "5 V bus: 925 mA scales to 800 mA in" || no "925 mA at 5 V wrote icl=$v"
+v=$(icl 4400 925); [ "$v" = 925000 ] && ok "a bus at the pack voltage is not scaled" || no "925 mA at 4.4 V wrote icl=$v"
+v=$(icl 20000 925); [ "$v" = 200000 ] && ok "20 V PD: 925 mA scales to 200 mA in" || no "925 mA at 20 V wrote icl=$v"
+v=$(icl 8800 100); [ "$v" = 100000 ] && ok "a small cap never drives the input limit below 100 mA (input suspend)" || no "100 mA at 8.8 V wrote icl=$v"
+v=$(icl 8800 9999); [ "$v" = 2000000 ] && ok "9999 mA at 8.8 V is above the live limit and is not written (overflowed to 100 mA before)" || no "9999 mA at 8.8 V wrote icl=$v"
 
 fin

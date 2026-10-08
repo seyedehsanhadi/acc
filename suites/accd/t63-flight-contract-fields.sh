@@ -78,9 +78,9 @@ _fmt=$(printf '%s' "$_code" | grep -o "'%s\(,%s\)*\\\\n'" | head -1)
 if [ -n "$_fmt" ]; then
   _ph=$(printf '%s' "$_fmt" | tr ',' '\n' | grep -c '%s') || _ph=0
   case "${_ph:-0}" in ''|*[!0-9]*) _ph=0;; esac
-  [ "${_ph:-0}" -eq 15 ] 2>/dev/null \
-    && ok "the flight record writes 15 fields, including vbus, ICL, supply type, temperature and the limits in force" \
-    || no "the flight record writes ${_ph} fields, expected 15 - a field is missing from the format string"
+  [ "${_ph:-0}" -eq 16 ] 2>/dev/null \
+    && ok "the flight record writes 16 fields, including vbus, ICL, supply type, temperature, the limits in force and CPU-awake seconds" \
+    || no "the flight record writes ${_ph} fields, expected 16 - a field is missing from the format string"
 else
   no "could not find the flight_rec format string"
 fi
@@ -123,6 +123,15 @@ if [ -n "${_pf:-}" ]; then
 else
   no "could not isolate the record printf statement - no verdict on the temperature argument"
 fi
+
+if printf '%s' "$_code" | grep -q '< /proc/timer_list' && ! printf '%s' "$_code" | grep -q '$(cat /proc/timer_list'; then
+  ok "field 16 reads /proc/timer_list with the read builtin - no fork at loop rate"
+else
+  no "field 16 is not read from /proc/timer_list with the read builtin"
+fi
+printf '%s' "${_pf:-}" | grep -qF '"${_fm:-}"' \
+  && ok "the CPU-awake seconds are an argument to the record printf" \
+  || no "_fm is not an argument to the record printf - field 16 would never be written"
 
 # ---- 5: on a device with a flight log, the lines really carry the fields ------------------------------
 # Source structure is not proof the values arrive. Where a log exists, read it.

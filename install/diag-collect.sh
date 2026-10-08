@@ -504,7 +504,8 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
       BEGIN { split(T,t," "); ct=t[1]; mt=t[2]; rt=t[3]; st=t[4]
               split(C,c," "); pcap=c[4]
               first=0; gap=0; plug=0; unplug=0; n=0; tmin=99999; tmax=-99999
-              hotmax=0; hotmax_charging=0; hotshut=0; hotshut_on=0; over=0; prevpres=""; pgap=0; unk=0 }
+              hotmax=0; hotmax_charging=0; hotshut=0; hotshut_on=0; over=0; prevpres=""; pgap=0; unk=0
+              prevmono=-1; sgap=0; ugap=0; slept=0; nslp=0 }
       FILENAME!=FL { if ($3=="start") starts[++ns]=$1+0; next }
       NF<4 { next }
       { n++; ts=$1+0; cap=$2+0; st4=$4; pres=$6+0; dis=$7; raw=$12
@@ -515,8 +516,16 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         # be deciding every few seconds, so a gap there is the "daemon hung while acc.lock said
         # alive" signature that flight.log is the only honest witness to.
         if (ts-prevts > gap) gap=ts-prevts
-        if (pres==1 && prevpres==1 && ts-prevts > pgap) { restart=0; for (i=1;i<=ns;i++) if (starts[i]>prevts && starts[i]<=ts) restart=1
-          if (restart) { if (ts-prevts > rgap) rgap=ts-prevts } else pgap=ts-prevts }
+        mono = (NF>=16 && $16 ~ /^[0-9]+$/) ? $16+0 : -1
+        if (pres==1 && prevpres==1 && ts-prevts > 600) { restart=0; for (i=1;i<=ns;i++) if (starts[i]>prevts && starts[i]<=ts) restart=1
+          if (restart) { if (ts-prevts > rgap) rgap=ts-prevts }
+          else if (mono>=0 && prevmono>=0 && mono>=prevmono) {
+            awake=mono-prevmono
+            if (awake > 600) { if (ts-prevts > pgap) { pgap=ts-prevts; pawake=awake } }
+            else { nslp++; slept+=ts-prevts-awake; if (ts-prevts > sgap) sgap=ts-prevts }
+          }
+          else if (ts-prevts > ugap) ugap=ts-prevts }
+        prevmono=mono
         prevts=ts; last=ts; lastcap=cap
         if (prevpres!="" && pres==1 && prevpres==0) plug++
         if (prevpres!="" && pres==0 && prevpres==1) unplug++
@@ -548,7 +557,11 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         dur=(last-first)/3600
         printf "  window   : %.1fh of daemon history, %d samples, largest gap %.0fmin (unplugged naps are normal)\n", dur, n, gap/60
         if (pgap>600)
-          printf "  (!) daemon: %.0fmin with NO flight record WHILE PLUGGED -- the loop was not running. acc.lock and a live PID do not prove it was; this file is the only honest heartbeat.\n", pgap/60
+          printf "  (!) daemon: %.0fmin with NO flight record WHILE PLUGGED while the CPU was awake for %.0fmin of it -- the loop was not running. acc.lock and a live PID do not prove it was; this file is the only honest heartbeat.\n", pgap/60, pawake/60
+        if (sgap>600)
+          printf "  sleep    : %d plugged gaps (longest %.0fmin, %.1fh in all) were the phone in kernel suspend, CPU asleep -- the loop resumes on wake, not a hang\n", nslp, sgap/60, slept/3600
+        if (ugap>600)
+          printf "  daemon   : %.0fmin with no flight record while plugged, on lines without field 16 -- a sleeping phone and a stalled loop look the same there, so it is not judged\n", ugap/60
         if (rgap>600)
           printf "  daemon   : %.0fmin plugged gap spans a daemon start (reboot or restart), not a hung loop\n", rgap/60
         printf "  plugged  : %d plug-in, %d unplug events; battery %d%% at the end\n", plug, unplug, lastcap

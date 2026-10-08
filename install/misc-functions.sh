@@ -245,7 +245,8 @@ apply_on_plug() {
               _vb=$(_vbus_mv 2>/dev/null) || _vb=
               case "${_vb:-x}:${value:-x}" in
                 *[!0-9:]*) ;;
-                *) [ "$_vb" -le 4400 ] || value=$(( value * 4400 / _vb / 50000 * 50000 ));;
+                *) [ "$_vb" -le 4400 ] || value=$(( value / 1000 * 4400 / _vb / 50 * 50000 ))
+                   [ "$value" -ge 100000 ] || value=100000;;
               esac;;
           esac;;
       esac

@@ -1079,12 +1079,14 @@ if ! $_INIT; then
     # that charged to 75% under an 80% limit on Monday was reported as "the limit did not hold" on
     # Tuesday, after the user lowered it to 60%. Shell variables, no fork.
     [ -n "${temp:-}" ] && { read _fq < "$temp" 2>/dev/null || :; }
-    { printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s 2>/dev/null)" "$(batt_cap 2>/dev/null)" \
+    _fm=; { read -r _fx; read -r _fx; read -r _fx _fx _fm _fx; } < /proc/timer_list 2>/dev/null || :
+    case "${_fm:-x}" in *[!0-9]*) _fm=;; *) [ ${#_fm} -gt 9 ] && _fm=${_fm%?????????} || _fm=0;; esac
+    { printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s 2>/dev/null)" "$(batt_cap 2>/dev/null)" \
         "$(cat "$currFile" 2>/dev/null)" "$(read_status 2>/dev/null)" \
         "$(online 2>/dev/null && echo 1 || echo 0)" "$(present 2>/dev/null && echo 1 || echo 0)" \
         "${chDisabledByAcc:-?}" "${1:-loop}" \
         "${_fv:-}" "${_fi:-}" "${_ft:-}" "${_fq:-}" \
-        "${capacity[3]:-}" "${temperature[1]:-}" "${temperature[3]:-}" >> "$dataDir/logs/flight.log"; } 2>/dev/null || :
+        "${capacity[3]:-}" "${temperature[1]:-}" "${temperature[3]:-}" "${_fm:-}" >> "$dataDir/logs/flight.log"; } 2>/dev/null || :
     # rc22: name a collapsed fast-charge contract when it happens.
     #
     # The curtana report is a charger that advertises HVDCP or PD sitting at 5V, delivering ~5.8W
