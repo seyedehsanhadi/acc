@@ -3147,6 +3147,7 @@ if ! $_INIT; then
   vfloat_step() {
     local now cap stop cc v t d el a b ocv n
     _vf_nodes || return 0
+    [ -n "${_vfSeed-}" ] || { _vfSeed=1; [ -f $dataDir/.vfloat-learned ] || ! grep -q ', holding$' $dataDir/logs/vfloat.log 2>/dev/null || echo "from vfloat.log" > $dataDir/.vfloat-learned 2>/dev/null || :; }
     now=$(date +%s)
     if [ -z "${_vfOn-}" ] && [ -f $dataDir/.vfloat-stock ]; then vfloat_restore "left over from an earlier run"; fi
     if ! present 2>/dev/null || ! online 2>/dev/null; then
@@ -3204,6 +3205,7 @@ if ! $_INIT; then
       else
         [ "$el" -ge 600 ] || return 0
         _vf_log "window ${el}s: battery $(( d * 3600 / el / 1000 )) mA at $(( _vfAct / 1000 )) mV, holding"
+        [ -f $dataDir/.vfloat-learned ] || { echo "$(( _vfAct / 1000 )) mV at $cap%" > $dataDir/.vfloat-learned 2>/dev/null && _vf_log "learned: this phone's hold needs the float, later plugs engage it without the 10 min drain test" || :; }
         _vfC0=$cc; _vfT0=$now; _vfCeilT=
         return 0
       fi
@@ -3224,9 +3226,10 @@ if ! $_INIT; then
       return 0
     fi
     echo "$v" >> $TMPDIR/.vf-v 2>/dev/null || :
-    el=$(( now - _vfOT0 )); [ "$el" -ge 600 ] || return 0
+    el=$(( now - _vfOT0 ))
+    if [ -f $dataDir/.vfloat-learned ]; then [ "$el" -ge 60 ] || return 0; else [ "$el" -ge 600 ] || return 0; fi
     d=$(( cc - _vfOC0 ))
-    if [ "$d" -gt -3000 ]; then
+    if [ "$d" -gt -3000 ] && [ ! -f $dataDir/.vfloat-learned ]; then
       [ "${_vfQuiet-}" = 1 ] || _vf_log "held at $cap%: the battery lost $(( -d / 1000 )) mAh in $(( el / 60 )) min ($(( -d * 3600 / el / 1000 )) mA), no float needed"
       _vfQuiet=1; _vfObs=
       return 0
@@ -3252,7 +3255,7 @@ if ! $_INIT; then
       return 0
     fi
     _vfOn=1; _vfC0=$cc; _vfT0=$now; _vfRw=0; _vfRwT=$now; _vfCeilT=; _vfObs=
-    _vf_log "engaged at $cap%: the hold lost $(( -d / 1000 )) mAh in $(( el / 60 )) min ($(( -d * 3600 / el / 1000 )) mA); resting $(( ocv / 1000 )) mV ($n samples); float $(( _vfAct / 1000 )) mV, 1000 mA; phone's own: $a uV / $b uA"
+    _vf_log "engaged at $cap%$([ -f $dataDir/.vfloat-learned ] && echo ' (learned)'): the hold lost $(( -d / 1000 )) mAh in $(( el / 60 )) min ($(( -d * 3600 / el / 1000 )) mA); resting $(( ocv / 1000 )) mV ($n samples); float $(( _vfAct / 1000 )) mV, 1000 mA; phone's own: $a uV / $b uA"
     command -v _wlog >/dev/null 2>&1 && _wlog "voltage float engaged at $(( _vfAct / 1000 )) mV" || :
     return 0
   }

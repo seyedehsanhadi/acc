@@ -730,6 +730,7 @@ cpf acc-logs/fs-drop-dmesg.txt "kernel log at the last fast-charge drop" "$DD/lo
 cpf acc-logs/vfloat.log "acc voltage float: every engage, adjustment and release with the reason" "$DD/logs/vfloat.log"
 cpf acc-logs/vfloat-stock.txt "acc voltage float: the phone's own voltage/current saved while a float is on" "$DD/.vfloat-stock"
 cpf acc-logs/vfloat-bad.txt "acc voltage float: why it is not used on this phone" "$DD/.vfloat-bad"
+cpf acc-logs/vfloat-learned.txt "acc voltage float: this phone engages it at once on every plug" "$DD/.vfloat-learned"
 tailcpf acc-logs/init-tail.log    "acc init (recent)"    "$DD/logs/init.log" 800
 tailcpf acc-logs/install-tail.log "acc install (recent)" "$DD/logs/install.log" 800
 _acd=$(ls -t $T/accd-*.log 2>/dev/null | head -1); [ -n "$_acd" ] && tailcpf acc-logs/accd-trace-tail.txt "accd loop trace (recent)" "$_acd" 1500

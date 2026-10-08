@@ -101,4 +101,24 @@ engage; vfloat_restore exit
 reset; setcap 67 66; hold 21 -200
 [ "$(cat $FV)" = 4060000 ] && ok "coral: firmware holds at battery/capacity 67 while maxfg reads 66, the draining hold still engages" || no "gauge one point under the firmware level blocked the float (fv=$(cat $FV))"
 
+engage; hold 21 0
+grep -q ', holding$' $W/d/logs/vfloat.log && [ -f $W/d/.vfloat-learned ] && ok "a float that holds the battery flat for 10 min is learned for this phone" || no "holding float not learned (learned=$(cat $W/d/.vfloat-learned 2>/dev/null))"
+
+reset; unset _vfSeed; hold 3 0
+[ "$(cat $FV)" = 4400000 ] && ok "not learned: a fresh plug still waits for a measured drain" || no "engaged without a drain or a learned marker (fv=$(cat $FV))"
+
+reset; unset _vfSeed; echo "4060 mV at 67%" > $W/d/.vfloat-learned; hold 3 0
+[ "$(cat $FV)" = 4060000 ] && [ "$(cat $FC)" = 1000000 ] && grep -q 'engaged at 67% (learned)' $W/d/logs/vfloat.log && ok "learned: the next plug floats within ~1 min of reaching the limit, no drain test" || no "learned float did not engage early (fv=$(cat $FV))"
+touch $W/unplugged; pass 30 0
+[ "$(cat $FV)" = 4400000 ] && [ -f $W/d/.vfloat-learned ] && ok "learned float still gives the stock voltage back on unplug, and stays learned" || no "learned unplug wrong (fv=$(cat $FV))"
+
+reset; unset _vfSeed; echo "10-06 18:32:28 window 616s: battery 5 mA at 4060 mV, holding" > $W/d/logs/vfloat.log; hold 3 0
+[ -f $W/d/.vfloat-learned ] && [ "$(cat $FV)" = 4060000 ] && ok "coral upgrade: a float that held on an older build is learned from vfloat.log" || no "existing holding record not learned (fv=$(cat $FV))"
+
+reset; unset _vfSeed; echo x > $W/d/.vfloat-learned; echo "rewrote" > $W/d/.vfloat-bad; hold 3 0
+[ "$(cat $FV)" = 4400000 ] && ok "learned never overrides a phone marked bad" || no "learned float engaged on a bad phone"
+
+reset; unset _vfSeed; echo x > $W/d/.vfloat-learned; setcap 66 66; hold 3 0
+[ "$(cat $FV)" = 4400000 ] && ok "learned still waits for the limit: no float while charging toward it" || no "learned float engaged below the limit"
+
 fin
