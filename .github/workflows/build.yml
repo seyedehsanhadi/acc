@@ -37,6 +37,7 @@ jobs:
             echo "---- $f"
             runner=sh
             [ "$f" != suites/amps/t-supply-quirks.sh ] || runner=bash # this test uses Android mksh arrays
+            case "$(head -n1 "$f")" in *bash*) runner=bash;; esac
             if execDir="$PWD/install" AMPS="$PWD/acc-compat.sh" "$runner" "$f"; then :; else fail=$((fail+1)); fi
           done
           echo "== $fail suite(s) failed"
