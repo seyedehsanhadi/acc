@@ -543,7 +543,7 @@ case "${1-}" in
   ;;
 
   --hold-auto|--vfloat|--hold-test)
-    echo 'removed in test62'
+    echo 'removed in rc26'
   ;;
 
   --fcguard)

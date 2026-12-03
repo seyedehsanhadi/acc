@@ -51,12 +51,12 @@ BR=$(sed -n '/^  --hold-auto|--vfloat|--hold-test)$/,/^  ;;$/p' "$ACC" | tr -d '
 SW=$(printf 'case "$1" in\n%s\nesac\n' "$BR")
 for args in "--vfloat on" "--vfloat off" "--vfloat reset" "--vfloat" "--hold-auto on" "--hold-auto off" "--hold-auto status" "--hold-auto" "--hold-test"; do
   out=$(sh -c "$SW" acc $args 2>/dev/null); rc=$?
-  [ "$out" = "removed in test62" ] && [ "$rc" -eq 0 ] && ok "acc $args prints removed in test62, rc 0" || no "acc $args: rc=$rc out=[$out]"
+  [ "$out" = "removed in rc26" ] && [ "$rc" -eq 0 ] && ok "acc $args prints removed in rc26, rc 0" || no "acc $args: rc=$rc out=[$out]"
 done
 
 hits=$(cat "$INSTALL"/*.sh | tr -d '\r' \
   | grep -E 'vfloat|hold-auto|hold_auto|hold_switch|hold-switch|hold-test|hold-ab|hold-observe|hold-assess' \
-  | grep -v 'removed in test62' | grep -vF 'vfloat_uv' | grep -vF 'vfloat_mv' | grep -vxF '  --hold-auto|--vfloat|--hold-test)' | grep -vxF "$CL")
+  | grep -v 'removed in rc26' | grep -vF 'vfloat_uv' | grep -vF 'vfloat_mv' | grep -vxF '  --hold-auto|--vfloat|--hold-test)' | grep -vxF "$CL")
 [ -z "$hits" ] && ok "install/ names no removed hold or vfloat code outside the cleanup" || no "install/ still names removed code: $hits"
 
 fin; exit $?
