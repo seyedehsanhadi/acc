@@ -87,6 +87,10 @@ temp=350; mtReached=false; chDisabledByAcc=false; tick
 [ "$cuts/$released" = 0/false ] && ok 'healthy charge below max remains undisturbed' || no 'healthy charge was interrupted'
 
 reset_case
+temp=350; chDisabledByAcc=false; tick
+[ "$cuts/$mtReached/$released" = 1/true/false ] && ok 'unconfirmed hot cut keeps thermal hysteresis on the next pass' || no 'failed cut confirmation erased the cooling band'
+
+reset_case
 : > "$W/.user-locked"
 tick; tick; tick
 [ "$warning" = lockhold ] && ok 'failed manual thermal switch warns after confirmed retries' || no 'failed manual thermal switch stays silent'

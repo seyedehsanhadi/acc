@@ -21,7 +21,8 @@ run(){ # $1=flag $2=arg $3=want-stopped $4=want-restarted $5=daemon-already-down
   W=$(TMPDIR=$_TMPD0 mktemp -d)
   [ -d "$W" ] || { echo "  FAIL $1: mktemp -d failed"; F=$((F+1)); return; }; LOG=$W/log; : > "$LOG"
   execDir=$W; TMPDIR=$W; config=$W/config; : > "$config"; : > "$W/acquire-lock.sh"
-  verbose=true; DOWN=${5:-0}; _ws=$3; _wr=$4
+  verbose=true; DOWN=${5:-0}; _ws=$3; _wr=$4; AT_LIMIT=${6:-false}; capacity=(5 101 70 80)
+  at_or_above_pause(){ $AT_LIMIT; }
   daemon_ctrl(){ case "$1" in stop) [ "$DOWN" = 1 ] && return 1; echo STOP >> "$LOG"; return 0;; esac; }
   print_stopped(){ :; }
   enable_charging(){ echo "ENABLE $*" >> "$LOG"; }
@@ -46,6 +47,10 @@ run(){ # $1=flag $2=arg $3=want-stopped $4=want-restarted $5=daemon-already-down
   grep -q '^RESTART$' "$LOG" && r=yes
   if [ "$s" = "$_ws" ] && [ "$r" = "$_wr" ]; then P=$((P+1))
   else echo "  FAIL $_flag ${_arg:-bare}: stopped=$s want $_ws, restarted=$r want $_wr"; F=$((F+1)); fi
+  if $AT_LIMIT && [ "$_ws" = yes ] && [ -z "$_arg" ]; then
+    if grep -q '^ENABLE' "$LOG"; then echo '  FAIL at-limit resume lifted the hold'; F=$((F+1))
+    else P=$((P+1)); fi
+  fi
   rm -rf "$W"
 }
 run -e ""       yes yes
@@ -55,5 +60,6 @@ run -e 4100mv   yes no
 run -d ""       yes no
 # Never resurrect a daemon the user deliberately stopped; only put back one we stopped ourselves.
 run -e ""       no  no  1
+run -e ""       yes yes 0 true
 echo "t-enable-daemon-restore: $P passed, $F failed"
 [ "$F" = 0 ]

@@ -104,18 +104,23 @@ printf '%s\n' "$_after" | grep -q 'chDisabledByAcc=true' \
 # ---- 5: enable_charging must not clear the flag on the write alone ---------------------------------
 _en=$(awk '/^enable_charging\(\) \{/,/^\}/' "$MF")
 [ -n "$_en" ] || { no "could not extract enable_charging"; fin; }
-_clr=$(printf '%s\n' "$_en" | grep -n '^ *chDisabledByAcc=false' | head -1 | cut -d: -f1)
+_resume=$(awk '/^_resume_check\(\) \{/,/^\}/' "$MF")
+_clr=$(printf '%s\n' "$_resume" | grep -n '^ *chDisabledByAcc=false' | head -1 | cut -d: -f1)
 if [ -z "$_clr" ]; then
-  no "could not find the chDisabledByAcc=false in enable_charging"
+  no "could not find the chDisabledByAcc=false in _resume_check"
 else
   # EXECUTE the shipped shape rather than pattern-matching it. Mutation-tested: the old `*if*` arm
   # matched any substring, so a build with the guard DELETED passed, and so did one with it INVERTED
   # (`if not_charging; then chDisabledByAcc=false; fi`) - strictly worse than rc22. A window of context
   # containing the word "if" proves nothing at all.
   #
-  # Lift the tail of enable_charging and run it twice: once where the release took, once where it did
-  # not. The flag must survive only in the second case.
-  _tail=$(printf '%s\n' "$_en" | sed -n "$(( _clr > 8 ? _clr - 8 : 1 )),$(( _clr + 2 ))p")
+  # Run the shared resume observation twice: once where the release took, once where it did not.
+  # The flag must survive only in the second case.
+  printf '%s\n' "$_en" | grep -q '_resumePending=true' && printf '%s\n' "$_en" | grep -q '^    _resume_check$' \
+    && ok "enable_charging arms and calls the shared observation" || no "enable_charging omitted resume observation"
+  _tail="$_resume
+_resumePending=true
+_resume_check"
   _try(){ # $1 = did charging come back? (yes/no) -> prints the flag afterwards
     ( set +u
       chDisabledByAcc=true
@@ -125,6 +130,7 @@ else
       # the cable in, which is the only situation where keeping the flag buys a retry. The unplugged
       # half of that guard is asserted separately below.
       present(){ return 0; }
+      switch_release_observed(){ return 1; }
       set_temp_level(){ :; }
       eval "$_tail" >/dev/null 2>&1
       printf '%s' "${chDisabledByAcc:-unset}" ) 2>/dev/null

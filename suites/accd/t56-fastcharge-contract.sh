@@ -48,6 +48,16 @@ body(){ sed -n "/^[ ]*$1()/,/^[ ]*}/p" "$2" | sed 's/^[[:space:]]*#.*//'; }
 # ---- 1: the guard must not depend on vendor nodes existing ----------------------------------------
 _fs=$(body fast_session "$AD")
 [ -n "$_fs" ] || { no "could not extract fast_session"; fin; }
+# Follow the extracted helpers only when the production entry points actually call them.
+if printf '%s\n' "$_fs" | grep -q '^ * _fs_live$'; then
+  _live=$(body _fs_live "$AD")
+  if printf '%s\n' "$_live" | grep -q '^ * _fs_hv && return 0$'; then
+    _fs="$_fs
+$(body _fs_hv "$AD")
+$_live"
+  fi
+fi
+
 
 printf '%s' "$_fs" | grep -qE '6000000|hvLostMv|hvLatchMv' \
   && ok "fast_session treats a negotiated voltage above the 5V floor as a live session" \

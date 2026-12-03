@@ -14,6 +14,7 @@ language=en
 offMid=true
 prioritizeBattIdleMode=true
 rebootResume=false
+warnings=off
 resetBattStats=(false false false)
 temperature=(45 50 40 55)
 tempLevel=0
@@ -280,7 +281,7 @@ runCmdOnPause=''
 #
 # If unset, acc cycles through its database and sets the first switch/group that successfully disables charging.
 # If later, the set switch/group fails 3 times in a row, acc unsets it, moves it to the end of the list and repeats the above.
-# If all switches fail to disable charging, chargingSwitch is unset and acc/d exit with code 7.
+# If all switches fail to disable charging, acc exits with code 7; the daemon keeps running and tries again.
 #
 # This automated process can be disabled by appending " --" to the switch/group.
 # e.g., acc -s s="battery/charging_enabled 1 0 --"
@@ -405,6 +406,7 @@ runCmdOnPause=''
 # Default: true
 #
 # Whether to turn off charging after rebooting the system or restarting accd, if capacity is within resume_capacity and pause_capacity.
+# Also applies to a re-plug after charging paused at pause_capacity: charging waits for resume_capacity.
 
 
 # one-line scripts #
@@ -515,7 +517,7 @@ runCmdOnPause=''
 # ui_refresh (ur) #
 #
 # Type: Integer (seconds), or 0
-# Default: 60
+# Default: 0 (publish on change only)
 #
 # How often the daemon republishes state.json, the snapshot the app reads for its charge meter.
 # This file is display-only: no charging decision reads it, and `acc -i` / `acc -j` always build a

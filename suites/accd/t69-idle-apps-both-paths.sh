@@ -70,8 +70,10 @@ printf '%s' "$_src" | grep -qE 'present [0-9]*>?[^ ]* *&& idle_apps_check|presen
   || no "the \$nativeLimit branch never calls the probe - idleApps does nothing on any Pixel (the shipped bug)"
 
 # ---- 5: on the native path it must run BEFORE the firmware write ----------------------------------------
-_probe=$(printf '%s' "$_src" | grep -n 'present.*&& idle_apps_check' | head -1 | cut -d: -f1)
-_sync=$(printf '%s' "$_src" | grep -n 'sync_native_limit' | head -1 | cut -d: -f1)
+# Cleanup also syncs native limits; compare calls inside the controller branch only.
+_native=$(printf '%s' "$_src" | sed -n '/^      if $nativeLimit; then/,/^      fi$/p')
+_probe=$(printf '%s' "$_native" | grep -n 'present.*&& idle_apps_check' | head -1 | cut -d: -f1)
+_sync=$(printf '%s' "$_native" | grep -n 'sync_native_limit' | head -1 | cut -d: -f1)
 if [ -n "${_probe:-}" ] && [ -n "${_sync:-}" ]; then
   [ "$_probe" -lt "$_sync" ] 2>/dev/null \
     && ok "the probe runs before sync_native_limit, so a pause reaches the firmware the same pass" \

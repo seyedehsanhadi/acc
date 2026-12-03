@@ -57,11 +57,27 @@ charge_redetect_safe() {
   case $_v in ''|*[!0-9]*) return 1;; esac
   [ "$_v" -gt 100000 ] && _v=$((_v / 1000))
   [ "$_v" -gt 0 ] && [ "$_v" -lt 5500 ] || return 1
+  # Recovery needs positive evidence of a draining pack, not merely a zero
+  # input sensor. Use the caller's calibrated reader, never a raw sign guess.
+  if command -v _se_pack_flow >/dev/null 2>&1; then
+    [ "$(_se_pack_flow)" = drain ] || return 1
+  elif command -v classify_state >/dev/null 2>&1 && command -v med_cur >/dev/null 2>&1; then
+    [ "${BLINDV:-0}" = 0 ] || return 1
+    [ "$(classify_state 1 1 "$(med_cur)" "${POLARITY:-unknown}" 30000)" = DRAIN ] || return 1
+    case "$(read_st)" in Discharging|"Not charging") :;; *) return 1;; esac
+  else return 1; fi
   for _f in input_current_now current_now; do
     _i=$(cat "$_p/usb/$_f" 2>/dev/null); _i=${_i#-}
     case $_i in ''|*[!0-9]*) continue;; esac
-    # power_supply current is in uA. Refuse ambiguous/missing sensors.
-    [ "$_i" -le 50000 ] && return 0
+    # Zero is scale-independent. Nonzero readings require calibrated units.
+    if [ "$_i" != 0 ]; then
+      if command -v rd_ma >/dev/null 2>&1; then _i=$(rd_ma "$_p/usb/$_f") || continue
+      elif command -v _se_input_ma >/dev/null 2>&1; then
+        _se_input_ma "$_i" "usb/$_f"; _i=$_sema
+        [ "$_i" != null ] || continue
+      else continue; fi
+    fi
+    [ "${_i#-}" -le 50 ] && return 0
     return 1
   done
   return 1
@@ -71,7 +87,9 @@ data_dir=/data/adb/$domain/${id}-data
 
 
 # log
+command -v ui_print >/dev/null 2>&1 || ui_print() { echo "$1"; }
 [ -z "${LINENO-}" ] || export PS4='$LINENO: '
+if ! mkdir -p /dev 2>/dev/null && /system/bin/mkdir -p /dev 2>/dev/null; then mkdir() { /system/bin/mkdir "$@"; }; fi
 mkdir -p $data_dir/logs
 exec 2>$data_dir/logs/install.log
 set -x
@@ -119,6 +137,7 @@ trap exxit EXIT
 bin_dir=/data/adb/vr25/bin
 busybox_dir=/dev/.vr25/busybox
 magisk_busybox="$(ls /data/adb/*/bin/busybox /data/adb/magisk/busybox 2>/dev/null || :)"
+if ! mkdir -p /dev 2>/dev/null && /system/bin/mkdir -p /dev 2>/dev/null; then mkdir() { /system/bin/mkdir "$@"; }; fi
 [ -x $busybox_dir/ls ] || {
   mkdir -p $busybox_dir
   chmod 0755 $busybox_dir $bin_dir/busybox 2>/dev/null || :
@@ -180,6 +199,7 @@ magisk_busybox="$(ls /data/adb/*/bin/busybox /data/adb/magisk/busybox 2>/dev/nul
     # of aborting. The daemon/installer leave it unset, so busybox stays mandatory for them.
     ${BB_OPTIONAL:-false} && echo "-> BB_OPTIONAL set: continuing with /system tools (some steps limited)" || exit 3
   }
+  ! $busybox_dir/mkdir -p /dev 2>/dev/null && /system/bin/mkdir -p /dev 2>/dev/null && ln -sf /system/bin/mkdir $busybox_dir/mkdir 2>/dev/null || :
 }
 # timeout(1) is `timeout SECS PROG` on toybox and busybox >= 1.30, but `timeout -t SECS PROG` on
 # older busybox. SM-G935V (SuperSU, /system/xbin/busybox): `timeout 10 flock -x 0` tried to run a
@@ -329,7 +349,10 @@ cp -aH /data/adb/$domain/$id/* $config $data_dir/backup/ 2>/dev/null || :
 
 
 export KSU=${KSU:-false}
-$KSU || { [ -d /data/adb/ksu ] || [ -d /data/adb/ap ] || [ -f /data/adb/ksu/bin/busybox ] || [ -f /data/adb/ap/bin/busybox ]; } && KSU=true || :   # rc6 (B2): match KSU/APatch bin ONLY, not the wildcard /data/adb/*/bin/busybox that also hit ACC's own vr25/bin (mis-flagged KSU on Magisk + 2+-match `[ -f a b ]` breakage)
+_liveMagisk=false
+[ -n "${KSU_VER_CODE:-}${KSU_KERNEL_VER_CODE:-}${APATCH:-}" ] || ksud -V >/dev/null 2>&1 \
+  || case "$(magisk -V 2>/dev/null)" in ''|*[!0-9]*) ;; *) _liveMagisk=true;; esac
+$KSU || $_liveMagisk || ! { [ -d /data/adb/ksu ] || [ -d /data/adb/ap ] || [ -f /data/adb/ksu/bin/busybox ] || [ -f /data/adb/ap/bin/busybox ]; } || KSU=true   # rc6 (B2): match KSU/APatch bin ONLY, not the wildcard /data/adb/*/bin/busybox that also hit ACC's own vr25/bin (mis-flagged KSU on Magisk + 2+-match `[ -f a b ]` breakage)
 
 # rc17: HOW does this root manager mount a module's system/ dir? It decides whether shipping one
 # is harmless or bricks the phone -- $magisk above only means "/data/adb/modules exists", which is
@@ -369,8 +392,7 @@ if $systemIsOverlay; then
   overlayMount=true
 elif ! $KSU \
   && [ -z "${APATCH:-}" ] \
-  && [ ! -d /data/adb/ap ] \
-  && [ ! -d /data/adb/ksu ] \
+  && { $_liveMagisk || { [ ! -d /data/adb/ap ] && [ ! -d /data/adb/ksu ]; }; } \
   && [ ! -d $magiskModDir/magisk_overlayfs ] \
   && { [ -d /data/adb/magisk ] || [ -n "${MAGISK_VER_CODE:-}" ]; }
 then

@@ -105,7 +105,7 @@ set_prop() {
 
       [ ".${mcv-${max_charging_voltage-x}}" = .x ] || {
         echo $$ > $TMPDIR/.mcv-settling 2>/dev/null
-        set_ch_volt "${mcv:-${max_charging_voltage:--}}" || setRc=$?
+        set_ch_volt "${mcv:-${max_charging_voltage:--}}" || { setRc=$?; case "${mcv:-${max_charging_voltage:-}}" in -|*::*) ;; *[!0-9]*) unset mcv max_charging_voltage;; esac; }
         # A missing voltage cache is not self-healing on a warm restart: accd skips its init block
         # while .batt-interface.sh is valid. Force exactly one init when the setter queued bare
         # intent, or invalidated a failed candidate list, so discovery and the apply actually run.
@@ -191,7 +191,7 @@ set_prop() {
       return 0
     ;;
 
-    -ss::|--charging*witch::)
+    s::|-ss::|--charging*witch::)
       sort $dataDir/logs/working-switches.log 2>/dev/null | nl -s ") " -w 2 -v 1 || :
       return 0
     ;;

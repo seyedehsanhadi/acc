@@ -32,6 +32,7 @@ done
 unset _bootwait
 $slept && sleep 60
 
+if ! mkdir -p /dev 2>/dev/null && /system/bin/mkdir -p /dev 2>/dev/null; then mkdir() { /system/bin/mkdir "$@"; }; fi
 mkdir -p $TMPDIR $dataDir
 export dataDir domain execDir id TMPDIR
 . $execDir/setup-busybox.sh
@@ -46,6 +47,10 @@ export dataDir domain execDir id TMPDIR
 _svcup() { pgrep -f "$execDir/${id}d.sh" >/dev/null 2>&1 && ! (flock -n 0) <>$TMPDIR/$id.lock 2>/dev/null; }
 if $slept && _svcup; then
   echo "$(date +%s) $(date +%F_%T) boot: daemon already running, kept" >> $dataDir/logs/daemon-events.log 2>/dev/null || :
+  exit 0
+fi
+if $slept && [ -f $TMPDIR/.stopped-by-user ]; then
+  echo "$(date +%s) $(date +%F_%T) boot: daemon stopped by the user this boot, not restarted" >> $dataDir/logs/daemon-events.log 2>/dev/null || :
   exit 0
 fi
 unset slept

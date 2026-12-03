@@ -152,7 +152,7 @@ fi
 # ---- 5: name the reason the daemon cannot be relied on ------------------------------------------------
 # The gate was defensible only if something always retried later. These two arms are why it was not.
 if [ -f "$AS" ]; then
-  _e=$(sed -n '/-e|--enable/,/;;/p' "$AS" | sed 's/^[[:space:]]*#.*//')
+  _e=$(sed -n '/-e|--enable)/,/^  ;;/p' "$AS" | sed 's/^[[:space:]]*#.*//')
   printf '%s' "$_e" | grep -q 'daemon_ctrl stop' \
     && ok "acc -e does stop the daemon, so nothing would have retried the release afterwards" \
     || echo "      note  acc -e no longer stops the daemon; the retry assumption may hold again"

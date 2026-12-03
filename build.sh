@@ -83,6 +83,7 @@ if [ README.md -ot install/default-config.txt ] \
   || [ README.md -nt README.html ]
 then
 # default config
+  if grep -q '^#DC#' README.md && grep -q '^#TC#' README.md; then
   set -e
   { sed -n '1,/#DC#/p' README.md; echo; cat install/default-config.txt; \
     echo; sed -n '/^#\/DC#/,$p' README.md; } > README.md.tmp
@@ -92,6 +93,7 @@ then
     echo; sed -n '/^#\/TC#/,$p' README.md.tmp; } > README.md
     rm README.md.tmp
   set +e
+  fi
   # Only regenerate README.html when a markdown converter exists AND it produces
   # non-empty output -- otherwise the redirect would truncate README.html to 0 bytes
   # (this box has no `markdown` binary). Write to a temp and move only on success.
@@ -100,9 +102,9 @@ then
   if command -v markdown >/dev/null 2>&1; then
     markdown README.md > README.html.tmp 2>/dev/null || :
   elif python3 -c 'import markdown' >/dev/null 2>&1; then
-    python3 -m markdown README.md > README.html.tmp 2>/dev/null || :
+    python3 -m markdown -x tables README.md > README.html.tmp 2>/dev/null || :
   elif python -c 'import markdown' >/dev/null 2>&1; then
-    python -m markdown README.md > README.html.tmp 2>/dev/null || :
+    python -m markdown -x tables README.md > README.html.tmp 2>/dev/null || :
   fi
   [ -s README.html.tmp ] && mv -f README.html.tmp README.html; rm -f README.html.tmp 2>/dev/null || :
 

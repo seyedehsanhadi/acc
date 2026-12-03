@@ -90,7 +90,7 @@ Usage
 
   accd,   打印 acc/守护进程状态 (已在运行或未运行)
 
-  acc [暂停容量/毫伏 [恢复容量/毫伏, 默认值: 暂停容量/毫伏 - 5%/50mV]]
+  acc [暂停容量/毫伏 [恢复容量/毫伏, 默认值: 暂停容量/毫伏 - 5%/150mV]]
     例如,
       acc 75 70
       acc 80 (恢复充电容量默认为 80% - 5)
@@ -188,7 +188,7 @@ Usage
 
   -le   与 -l -e 相同
 
-  -n|--notif [["STRING" (默认值: ":)")] [USER ID (默认值: 2000 (shell))]]   发送 Android 通知；可能不适用于所有系统
+  -n|--notif ["STRING" (默认值: ":)")]   发送 Android 通知；可能不适用于所有系统
     例如, acc -n "Hello, World!"
 
   -p|--parse [<base file> <file to parse>] | <file to parse>]   快速的帮助找到可能的充电开关, 适用于所有设备
@@ -283,17 +283,9 @@ Usage
   -T|--logtail   监控 accd 日志 (tail -F)
     例如, acc -T
 
-  -u|--upgrade [-c|--changelog] [-f|--force] [-n|--non-interactive]   在线升级/降级
-    例如,
-      acc -u dev (升级至最新的 dev 版本)
-      acc -u (当前分支的最新版本)
-      acc -u master^1 -f (先前的稳定版本)
-      acc -u -f dev^2 (最新 dev 版本的前两个版本)
-      acc -u v2020.4.8-beta --force (强制升级/降级至 v2020.4.8-beta)
-      acc -u -c -n (如果有可用的更新, 则打印版本代码 (整数值) 和更新日志)
-      acc -u -c (与上面相同, 但带有安装提示)
+  -u|--upgrade   显示更新方法：Root 管理器里的模块更新按钮，或用发布版 zip 运行 acc -F
 
-  -U|--uninstall   彻底删除 acc 和 AccA
+  -U|--uninstall [a]   彻底删除 acc 及其文件（不会删除 AccA 应用）；加 "a" 不再确认
     例如, acc -U
 
   -v|--version   打印 acc 版本和版本代码
@@ -314,8 +306,8 @@ Usage
   2. 命令语法不正确
   3. 缺少 BusyBox 库
   4. 未以 root 身份运行
-  5. 有可用的更新 ("--upgrade")
-  6. 无可用的的更新 ("--upgrade")
+  5. 有可用的更新 （仅安装程序）
+  6. 无可用的的更新 （仅安装程序）
   7. 无法停止充电
   8. 守护进程已在运行 ("--daemon start")
   9. 守护进程未在运行 ("--daemon" and "--daemon stop")

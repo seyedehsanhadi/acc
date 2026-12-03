@@ -107,7 +107,7 @@ cfg_check_kv() {
     #
     # cooldown_capacity is deliberately absent: it uses 101 to mean "disabled", a different domain
     # that this rule would wrongly reject.
-    pause_capacity=*|resume_capacity=*|shutdown_capacity=*)
+    pause_capacity=*|resume_capacity=*|shutdown_capacity=*|pc=*|rc=*|sc=*)
       _cgv=${1#*=}
       [ -n "${_cgv:-}" ] || return 0
       case "$_cgv" in
@@ -144,6 +144,68 @@ cfg_check_kv() {
     # number, empty or "-" to clear, a node spec (path::min::max), and for current a percentage.
     # So the rule is "must contain a digit unless it is a clear", which is the same test set-prop.sh
     # already applies on its own `-v` and `-c` shorthands.
+    max_temp=*|mt=*|shutdown_temp=*|st=*)
+      _cgv=${1#*=}
+      [ -n "${_cgv:-}" ] || return 0
+      case "${1%%=*}" in max_temp|mt) _cgl=20 _cgh=60;; *) _cgl=40 _cgh=70;; esac
+      case "$_cgv" in *[!0-9]*) ;; *) [ "$_cgv" -ge "$_cgl" ] && [ "$_cgv" -le "$_cgh" ] && return 0;; esac
+      echo "Invalid ${1%%=*}: $_cgv" >&2
+      echo "Expected a whole number from $_cgl to $_cgh (degrees Celsius)" >&2
+      return 2
+    ;;
+    cooldown_temp=*|ct=*|resume_temp=*|rt=*)
+      case "${1#*=}" in *[!0-9]*) echo "Invalid ${1%%=*}: ${1#*=}" >&2; echo "Expected a whole number (degrees Celsius)" >&2; return 2;; esac
+      return 0
+    ;;
+    temp_level=*|tl=*|tempLevel=*)
+      _cgv=${1#*=}
+      [ -n "${_cgv:-}" ] || return 0
+      case "$_cgv" in *[!0-9]*) ;; *) [ "$_cgv" -le 100 ] && return 0;; esac
+      echo "Invalid ${1%%=*}: $_cgv" >&2
+      echo "Expected a whole number from 0 to 100" >&2
+      return 2
+    ;;
+    allow_idle_above_pcap=*|aiapc=*|batt_status_workaround=*|bsw=*|capacity_mask=*|cm=*|\
+    current_workaround=*|cw=*|force_off=*|fo=*|off_mid=*|om=*|reboot_resume=*|rr=*|\
+    reset_batt_stats_on_pause=*|rbsp=*|reset_batt_stats_on_plug=*|rbspl=*|reset_batt_stats_on_unplug=*|rbsu=*)
+      case "${1#*=}" in true|false|'') return 0;; esac
+      echo "Invalid ${1%%=*}: ${1#*=}" >&2
+      echo "Expected true or false" >&2
+      return 2
+    ;;
+    cooldown_capacity=*|cc=*|cooldown_charge=*|cch=*|cooldown_pause=*|cp=*)
+      case "${1#*=}" in *[!0-9]*) echo "Invalid ${1%%=*}: ${1#*=}" >&2; echo "Expected a whole number" >&2; return 2;; esac
+      return 0
+    ;;
+    cooldown_current=*|cdc=*)
+      _cgv=${1#*=}
+      case "${_cgv%\%}" in *[!0-9]*) echo "Invalid ${1%%=*}: $_cgv" >&2; echo "Expected mA or a percent" >&2; return 2;; esac
+      return 0
+    ;;
+    prioritize_batt_idle_mode=*|pbim=*)
+      case "${1#*=}" in true|false|no|'') return 0;; esac
+      echo "Invalid ${1%%=*}: ${1#*=}" >&2
+      echo "Expected true, false or no" >&2
+      return 2
+    ;;
+    idle_apps=*|ia=*)
+      case "${1#*=}" in *[!A-Za-z0-9_.,\ -]*) echo "Invalid ${1%%=*}: ${1#*=}" >&2; echo "Expected app IDs separated by commas or spaces" >&2; return 2;; esac
+      return 0
+    ;;
+    ui_refresh=*|ur=*)
+      case "${1#*=}" in *[!0-9]*) echo "Invalid ${1%%=*}: ${1#*=}" >&2; echo "Expected seconds (0, or 5 and up)" >&2; return 2;; esac
+      return 0
+    ;;
+    warnings=*)
+      case "${1#*=}" in on|off|true|false|1|0|'') return 0;; esac
+      echo "Invalid warnings: ${1#*=}" >&2
+      echo "Expected on or off" >&2
+      return 2
+    ;;
+    language=*|lang=*|l=*)
+      case "${1#*=}" in *[!A-Za-z-]*) echo "Invalid ${1%%=*}: ${1#*=}" >&2; echo "Expected a language code such as en or zh-rCN" >&2; return 2;; esac
+      return 0
+    ;;
     maxChargingVoltage=*|max_charging_voltage=*|mcv=*|\
     maxChargingCurrent=*|max_charging_current=*|mcc=*)
       _cgv=${1#*=}

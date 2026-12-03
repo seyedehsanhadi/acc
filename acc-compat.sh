@@ -1,7 +1,7 @@
 #!/system/bin/sh
 
 # AMPS - Adaptive Multi-device Probe & Selector.
-V=7.3.4
+V=7.3.16
 #SQ#
 # Motorola's MMI MediaTek driver exposes CURRENT_MAX as a write-only disable flag.
 # Other MediaTek drivers expose a numeric current limit at the same supply names.
@@ -45,11 +45,27 @@ charge_redetect_safe() {
   case $_v in ''|*[!0-9]*) return 1;; esac
   [ "$_v" -gt 100000 ] && _v=$((_v / 1000))
   [ "$_v" -gt 0 ] && [ "$_v" -lt 5500 ] || return 1
+  # Recovery needs positive evidence of a draining pack, not merely a zero
+  # input sensor. Use the caller's calibrated reader, never a raw sign guess.
+  if command -v _se_pack_flow >/dev/null 2>&1; then
+    [ "$(_se_pack_flow)" = drain ] || return 1
+  elif command -v classify_state >/dev/null 2>&1 && command -v med_cur >/dev/null 2>&1; then
+    [ "${BLINDV:-0}" = 0 ] || return 1
+    [ "$(classify_state 1 1 "$(med_cur)" "${POLARITY:-unknown}" 30000)" = DRAIN ] || return 1
+    case "$(read_st)" in Discharging|"Not charging") :;; *) return 1;; esac
+  else return 1; fi
   for _f in input_current_now current_now; do
     _i=$(cat "$_p/usb/$_f" 2>/dev/null); _i=${_i#-}
     case $_i in ''|*[!0-9]*) continue;; esac
-    # power_supply current is in uA. Refuse ambiguous/missing sensors.
-    [ "$_i" -le 50000 ] && return 0
+    # Zero is scale-independent. Nonzero readings require calibrated units.
+    if [ "$_i" != 0 ]; then
+      if command -v rd_ma >/dev/null 2>&1; then _i=$(rd_ma "$_p/usb/$_f") || continue
+      elif command -v _se_input_ma >/dev/null 2>&1; then
+        _se_input_ma "$_i" "usb/$_f"; _i=$_sema
+        [ "$_i" != null ] || continue
+      else continue; fi
+    fi
+    [ "${_i#-}" -le 50 ] && return 0
     return 1
   done
   return 1
@@ -96,6 +112,8 @@ JRN="${JRN:-$AMPSD/.acc-compat-inflight}"
 RCT="${RCT:-$AMPSD/.acc-compat-recent}"
 LYR="${LYR:-$AMPSD/.acc-compat-layer}"
 DLY="${DLY:-$AMPSD/.acc-compat-danger}"
+RDM="${RDM:-$AMPSD/.acc-compat-reading}"
+DRD="${DRD:-$AMPSD/.acc-compat-readdeny}"
 # Safety
 bootid(){ cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown; }
 PBL="${PBL:-$AMPSD/.probe-blacklist}"
@@ -106,7 +124,7 @@ POLL=3; SETTLE=4; TO=5; MAXSEC=1020; MAX_NEW=20; MAX_CURR=10; MAX_GEN=12
 DID=0; RESTORED=0; ACTIVE=1; SKIPALL=0; WARN=
 BYPASS=; BYPASS_HELD=; LONGOK=; CUT=; DRAIN=; THROTTLE=; NOTHELD=; LEVELOK=; REASSERT=; WORKING=; NEWHITS=; GENHITS=; SUPERHITS=; ADDLINES=
 STABMAP=; LEAKY=; STAB=
-RESUMES=; STUCKS=; CFG_BYPASS=; CFG_CUT=; CFG_DRAIN=; CFG_LEVEL=
+RESUMES=; STUCKS=; CFG_BYPASS=; CFG_CUT=; CFG_DRAIN=; CFG_LEVEL=; LVL_DRAIN=
 ENGDUMPED=0; OBS_UNPLUG=0; OBS_ENGAGE=0; EXTRA_DIRS=""
 CUR_USABLE=1; CUR_FROZEN=0; BLINDV=0; V0=0; VNOISE=0; VDROP=25; VRISE=0; CTYPE0=; PROOF=current
 BL_WHY=; BL_ONLINE=1; BL_CT=; BL_VLAST=0
@@ -143,7 +161,7 @@ OUTBASE="acc-compat-report-$TS.txt"
 OUT="$OUTDIR/$OUTBASE"
 n=1; while [ -e "$OUT" ]; do OUTBASE="acc-compat-report-$TS-$n.txt"; OUT="$OUTDIR/$OUTBASE"; n=$((n+1)); done
 OUT2="$TMPD/$OUTBASE"
-true > "$OUT" 2>/dev/null; true > "$OUT2" 2>/dev/null; true > "$SNAP" 2>/dev/null; true > "$DISC" 2>/dev/null; true > "$SNLIST" 2>/dev/null
+true > "$OUT" 2>/dev/null; true > "$OUT2" 2>/dev/null; true > "$SNAP" 2>/dev/null; true > "$BK/wr-accepted" 2>/dev/null; true > "$BK/wr-refused" 2>/dev/null; true > "$DISC" 2>/dev/null; true > "$SNLIST" 2>/dev/null
 true > "$SCHG" 2>/dev/null; true > "$SUNP" 2>/dev/null; true > "$SHELD" 2>/dev/null; true > "$GENC" 2>/dev/null; true > "$BK/tested" 2>/dev/null
 true > "$BK/graded" 2>/dev/null
 true > "$BK/dead" 2>/dev/null; true > "$BK/stab" 2>/dev/null
@@ -197,7 +215,7 @@ lyr_skip(){
   log "            Allow it again with:  --blacklist rm layer:${1:-?}"
   return 0; }
 lyr_skippable(){
-  case "${1:-}" in S1|6|6f|6g) return 0;; esac
+  case "${1:-}" in S1|6|6f) return 0;; esac
   return 1
 }
 lyr_danger(){
@@ -207,6 +225,14 @@ lyr_danger(){
     _dl=${_dl%"$_BLCR"}
     [ "$_dl" = "$1" ] && return 0
   done < "$DLY"
+  return 1; }
+rdd_has(){
+  [ -n "${1:-}" ] || return 1
+  [ -s "$DRD" ] 2>/dev/null || return 1
+  while IFS="$_BLTAB" read -r _rdl _rdrest || [ -n "${_rdl:-}" ]; do
+    _rdl=${_rdl%"$_BLCR"}
+    [ "$_rdl" = "$1" ] && return 0
+  done < "$DRD"
   return 1; }
 jrn_begin(){ [ -n "${1:-}" ] || return 0
   mkdir -p "$AMPSD" 2>/dev/null || :
@@ -236,6 +262,23 @@ bl_add(){ [ -n "${1:-}" ] || return 0; bl_has "$1" && return 0
   printf '%s\t%s\t%s\n' "$1" "${2-}" "$(date '+%Y-%m-%d %H:%M' 2>/dev/null)" >> "$BLF" 2>/dev/null || :
   sync 2>/dev/null || :; }
 survivor_check(){
+  if [ -s "$RDM" ] 2>/dev/null; then
+    _rdd=$(cut -f1 "$RDM" 2>/dev/null); _rdb=$(cut -f2 "$RDM" 2>/dev/null)
+    rm -f "$RDM" 2>/dev/null || :
+    if [ -n "$_rdd" ] && [ -n "$_rdb" ] && [ "$_rdb" != unknown ] && [ "$_rdb" != "$(bootid)" ]; then
+      mkdir -p "$AMPSD" 2>/dev/null || :
+      rdd_has "$_rdd" || printf '%s\t%s\n' "$_rdd" "$(date '+%Y-%m-%d %H:%M' 2>/dev/null)" >> "$DRD" 2>/dev/null || :
+      rm -f "$RCT" "$LYR" 2>/dev/null || :
+      sync 2>/dev/null || :
+      log ""
+      log "  !! Your phone restarted while an earlier scan was only READING the charger folder"
+      log "  !!   $_rdd"
+      log "  !! Nothing was being written, so no switch is blamed or blacklisted."
+      log "  !! The scan's node snapshots will leave that folder out on this phone. To allow it again:"
+      log "  !!   --blacklist rm read:$_rdd"
+      log ""
+    fi
+  fi
   if [ -s "$RCT" ] 2>/dev/null; then
     _rcn=$(cut -f1 "$RCT" 2>/dev/null); _rcv=$(cut -f2 "$RCT" 2>/dev/null); _rcb=$(cut -f3 "$RCT" 2>/dev/null)
     if [ -n "$_rcb" ] && [ "$_rcb" != unknown ] && [ "$_rcb" = "$(bootid)" ]; then
@@ -359,6 +402,8 @@ wr(){ ex "$1" || return 1
     esac
     return 1
   fi
+  # Recovery and finalist writes share the same first-write snapshot as probes.
+  snap_add "$1" || { log "  [snapshot-refused] $1: original unavailable or not durably saved; not written"; return 1; }
   chmod u+w "$1" 2>/dev/null
   { [ "${_RESTORING:-0}" = 1 ] || jrn_begin "$1" "$2"; } || {
     [ -n "${_JRNWARNED:-}" ] || { _JRNWARNED=1
@@ -368,7 +413,13 @@ wr(){ ex "$1" || return 1
   else { printf '%s\n' "$2" > "$1"; } 2>/dev/null; fi
   _wrc=$?
   jrn_end "$1" "$2"
+  if [ "$_wrc" = 0 ]; then printf '%s\n' "$1" >> "$BK/wr-accepted"; else printf '%s\t%s\n' "$1" "$2" >> "$BK/wr-refused"; fi 2>/dev/null
   return $_wrc
+}
+fw_moved(){
+  grep -qxF "$1" "$BK/wr-accepted" 2>/dev/null && return 1
+  grep -qxF "$1	$2" "$BK/wr-refused" 2>/dev/null && return 1
+  cut -f1 "$BK/wr-refused" 2>/dev/null | grep -qxF "$1"
 }
 [ "${_STONLY:-}" = 1 ] || survivor_check 2>/dev/null || :
 
@@ -406,8 +457,18 @@ case "${1:-}" in --blacklist)
         done < "$DLY"
         echo ""
       fi
+      if [ -s "$DRD" ]; then
+        echo "Charger folders not read on this phone (it restarted while a scan read them):"
+        while IFS= read -r _dline || [ -n "${_dline:-}" ]; do
+          case "$_dline" in ''|'#'*) continue;; esac
+          _dl=${_dline%%"$_BLTAB"*}; _dw=${_dline#*"$_BLTAB"}; [ "$_dw" = "$_dline" ] && _dw=
+          echo "  read:$_dl${_dw:+   [$_dw]}"
+        done < "$DRD"
+        echo ""
+      fi
       echo "Remove one:  --blacklist rm <node>      Remove all:  --blacklist clear"
-      echo "A layer:     --blacklist rm layer:<name>";;
+      echo "A layer:     --blacklist rm layer:<name>"
+      echo "A folder:    --blacklist rm read:<folder>";;
     add)
       [ -n "${2:-}" ] || { echo "usage: --blacklist add <full/sysfs/path>"; exit 2; }
       bl_add "$2"
@@ -439,7 +500,28 @@ case "${1:-}" in --blacklist)
           fi
           [ "$_rmgot" = 1 ] && echo "layer $_rml will be scanned again" || echo "not skipped: layer $_rml"
           exit 0;;
+        read:*)
+          _rml=${2#read:}; _rmgot=0
+          if [ -s "$DRD" ]; then
+            true > "$DRD.tmp" 2>/dev/null || :
+            while IFS= read -r _dline || [ -n "${_dline:-}" ]; do
+              _df=${_dline%%"$_BLTAB"*}; _df=${_df%"$_BLCR"}
+              [ "$_df" = "$_rml" ] && { _rmgot=1; continue; }
+              printf '%s\n' "$_dline" >> "$DRD.tmp" 2>/dev/null || :
+            done < "$DRD"
+            if [ -s "$DRD.tmp" ]; then mv -f "$DRD.tmp" "$DRD" 2>/dev/null || :
+            else rm -f "$DRD.tmp" "$DRD" 2>/dev/null || :; fi
+            sync 2>/dev/null || :
+          fi
+          if [ "$_rmgot" = 1 ] && rdd_has "$_rml"; then
+            echo "could not remove: read:$_rml" >&2
+            echo "The list at $DRD could not be rewritten (read-only or full /data?)." >&2
+            exit 1
+          fi
+          [ "$_rmgot" = 1 ] && echo "folder $_rml will be read again" || echo "not skipped: folder $_rml"
+          exit 0;;
       esac
+      rm -f "$AMPSD/.bl-released-${2##*/}" 2>/dev/null || :
       _rmn=${2##*/power_supply/}; _rmfp=/sys/class/power_supply/$_rmn; _rmgot=0
       if [ -s "$BLF" ]; then
         true > "$BLF.tmp" 2>/dev/null || :
@@ -486,10 +568,10 @@ case "${1:-}" in --blacklist)
         echo "not blacklisted: $2"
       fi;;
     clear)
-      rm -f "$BLF" "$DLY" 2>/dev/null || :
+      rm -f "$BLF" "$DLY" "$DRD" "$AMPSD"/.bl-released-* 2>/dev/null || :
       [ -e "$PBL" ] && { true > "$PBL" 2>/dev/null || :; }
       sync 2>/dev/null || :
-      if [ -s "$BLF" ] || [ -s "$PBL" ] || [ -s "$DLY" ]; then
+      if [ -s "$BLF" ] || [ -s "$PBL" ] || [ -s "$DLY" ] || [ -s "$DRD" ]; then
         echo "could not clear the blocked list (read-only or full /data?)." >&2
         exit 1
       fi
@@ -518,9 +600,9 @@ _norm(){ case "$2" in
 
 learn_chgdir(){ case "$3" in 1) ;; *) echo "p low"; return;; esac
   case "$1" in
-    Charging|charging) echo "$2 high";;
+    Charging|charging) echo "$2 med";;
     Discharging|discharging|"Not charging"|"not charging")
-      [ "$2" = p ] && echo "n high" || echo "p high";;
+      [ "$2" = p ] && echo "n med" || echo "p med";;
     *) echo "$2 med";; esac; }
 
 node_unit(){
@@ -604,6 +686,7 @@ minimize_combo(){
     log "    (minimization inconclusive -- keeping the full set)"; }
 }
 
+level_flat(){ level_enf | while read -r _lf; do case "|$LVL_DRAIN|" in *"|$_lf|"*) ;; *) printf '%s\n' "$_lf";; esac; done; }
 level_writable(){ printf '%s' "${LEVELOK:-}" | tr '|' '
 ' | sed '/^$/d' | grep -v '(ro)$'; }
 
@@ -622,6 +705,8 @@ classify_unheld(){
   [ "$_cumax" -lt "$6" ] 2>/dev/null && [ "$_cumin" -gt "$7" ] 2>/dev/null && { echo THROTTLE; return; }
   echo NONE; }
 
+lvl_pick(){ case "|$LVL_DRAIN|" in *"|$1|"*) [ -z "$2" ] || return 0;; esac; printf '%s' "$1"; }
+drain_votes(){ _dv=0; for _ki in 1 2 3; do _kc="$(med_cur)"; { online_now && [ "$(sgn "$_kc")" != "$CHGDIR" ] && [ "$(abs "$_kc")" -gt "$IDLE" ]; } 2>/dev/null && _dv=$((_dv+1)); sleep 1; done; echo "$_dv"; }
 reco_pick(){
   for _rp in "native-level:$1" "bypass:$2" "bypass:$4" "cut:$3" "drain:$5" "native-accepts:$6" "throttle:$7"; do
     _rpl="${_rp#*:}"
@@ -638,9 +723,54 @@ fstress_verdict(){ _fov="${1:-0}"; _fn="${2:-0}"; _fcapd="${3:-0}"; _fcls="${4:-
   case "$_fchg" in ''|*[!0-9]*) _fchg=0;; esac
   [ "$_fcls" = native-level ] && { printf CLEAN; return; }
   { [ "$_fchg" -ge 3 ] 2>/dev/null && [ "$(( _fchg * 3 ))" -ge "$_fn" ] 2>/dev/null; } && { printf LEAK; return; }
-  [ "$_fcapd" -gt 0 ] 2>/dev/null && { printf LEAK; return; }
+  [ "$_fcapd" -gt 0 ] 2>/dev/null && { printf INCONCLUSIVE-CAPACITY; return; }
   { [ "$_fov" -ge 3 ] 2>/dev/null && [ "$(( _fov * 3 ))" -ge "$_fn" ] 2>/dev/null; } && [ "$_fho" != held ] && { printf REARM; return; }
   printf CLEAN; }
+# Transition samples are not hold samples. Require two settled observations,
+# then test sustained enforcement separately; missing evidence never means idle.
+fstress_sample(){
+  local current status temp
+  FS_REASON=; FS_SAMPLE=unknown
+  stop_check
+  over && { FS_REASON=DEADLINE; return 1; }
+  if [ -n "${TEMPF:-}" ]; then
+    temp="$(batt_temp)"
+    case "$temp" in ''|*[!0-9]*) FS_REASON=UNKNOWN-TEMPERATURE; return 1;; esac
+    [ "$temp" -lt "${TMAX:-450}" ] || { FS_REASON=THERMAL; return 1; }
+  fi
+  status="$(read_st)"
+  if [ "${BLINDV:-0}" = 1 ]; then
+    case "$status" in Charging|Discharging|Full|"Not charging"|NotCharging) ;; *) FS_REASON=UNKNOWN-STATUS; return 1;; esac
+    current=unavailable; FS_SAMPLE="$(bcharge)"
+  else
+    current="$(med_cur)"
+    case "${current#-}" in ''|*[!0-9]*) FS_REASON=UNKNOWN-CURRENT; return 1;; esac
+    FS_SAMPLE="$(is_charging "$current")"
+  fi
+  log "    stress-sample uptime=$(now) phase=$1 current_uA=$current status=$status charging=$FS_SAMPLE blind=${BLINDV:-0} confidence=${SIGN_CONF:-unknown}"
+  case "$FS_SAMPLE" in 0|1) return 0;; *) FS_REASON=UNKNOWN-SAMPLE; return 1;; esac
+}
+fstress_wait(){
+  local target phase elapsed stable budget
+  target="$1"; phase="$2"; budget="${3:-20}"; elapsed=0; stable=0
+  while [ "$elapsed" -lt "$budget" ]; do
+    sleep 2; elapsed=$((elapsed+2))
+    fstress_sample "$phase" || return 1
+    if [ "$FS_SAMPLE" = "$target" ]; then stable=$((stable+1)); else stable=0; fi
+    [ "$stable" -ge 2 ] && return 0
+  done
+  FS_REASON=NO-TRANSITION; return 1
+}
+fstress_hold(){
+  local elapsed duration
+  elapsed=0; duration="${1:-20}"
+  [ "$duration" -ge 6 ] 2>/dev/null || duration=6
+  while [ "$elapsed" -lt "$duration" ]; do
+    sleep 2; elapsed=$((elapsed+2))
+    fstress_sample passive-hold || return 1
+    [ "$FS_SAMPLE" = 0 ] || { FS_REASON=LEAK; return 1; }
+  done
+}
 fstress_thermal(){ case "${1:-}" in ''|*[!0-9]*) return 1;; esac
   [ "$1" -ge 1 ] 2>/dev/null && [ "$1" -le 10 ] 2>/dev/null; }
 list_drop(){ printf '%s' "$1" | tr '|' '\n' | awk -v x="$2" 'NF && $0 != x {printf "|%s", $0}'; }
@@ -733,6 +863,7 @@ finalist_stress(){
   local _fs_tmax _fs_v _fs_c0 _fs_c1 _fs_capd _fs_ov _fs_chg _fs_i _fs_changed _fs_ho _fs_w
   local _fs_cycle _fs_cycles _fs_hold _fs_wait _fs_cycle_bad _fs_resume_bad
   _fs_lbl="$1"; _fs_cfg="$2"; _fs_cls="${3:-}"
+  _FS_UNVERIFIED="$_fs_lbl"
   [ -n "$_fs_lbl" ] && [ -n "$_fs_cfg" ] && [ "${STRESS_FINALIST:-1}" = 1 ] \
     && [ "${ACC_DEFER:-0}" = 0 ] && [ "$CAP" -ge 12 ] 2>/dev/null && [ "$CAP" -lt 96 ] 2>/dev/null && ! over || return 0
   set -- $_fs_cfg; _fs_primary="$1"; _fs_tmax=
@@ -741,7 +872,7 @@ finalist_stress(){
     _fs_v="THERMAL-LEVEL (${_fs_primary##*/}_max=$_fs_tmax: kernel thermal mitigation level, not a deterministic charging switch)"
     log ""; log "==== FINALIST STRESS-TEST (functional ownership gate) ===="; log "  $_fs_lbl: $_fs_v"
     log "    -> DISCARDED ($_fs_v): do NOT use it. Re-picking the next-best finalist."
-    REASSERT="$REASSERT|$_fs_lbl"; STUCKS="$STUCKS|$_fs_lbl"; RESUMES="$RESUMES|$_fs_lbl=STUCK"
+    REASSERT="$REASSERT|$_fs_lbl"
     drop_finalist "$_fs_lbl" "$_fs_cfg"
     if [ "$_fs_lbl" = "$le_enf" ]; then LEVELOK="$(list_drop "$LEVELOK" "$le_enf")"; le_enf=; LVL_BY_ACC=0; fi
     return 1
@@ -784,59 +915,91 @@ finalist_stress(){
     case "$_fs_lbl" in *"${_fs_node##*/}"*) ;; *) return 0;; esac
   fi
   log ""
-  log "==== FINALIST STRESS-TEST (re-hammer + pause/resume-cycle the winning pick) ===="
-  recover_online 8 >/dev/null 2>&1; sleep 2
+  log "==== FINALIST STRESS-TEST (settle, sustained hold, pause/resume) ===="
+  recover_online 8 >/dev/null 2>&1
+  if ! fstress_wait 1 baseline; then
+    log "  $_fs_lbl: INCONCLUSIVE ($FS_REASON); no confirmed charging baseline, switch not written."
+    return 0
+  fi
+  _fs_v=CLEAN
+  while IFS="	" read -r _fs_node _fs_ev _fs_orig; do
+    wr "$_fs_node" "$_fs_ev" || _fs_v=WRITE-FAILED
+  done < "$_fs_nodes"
+  if [ "$_fs_v" = CLEAN ] && ! fstress_wait 0 engage; then
+    _fs_v="$FS_REASON"; [ "$_fs_v" = NO-TRANSITION ] && _fs_v=NO-PAUSE
+  fi
   _fs_c0="$(san "$(read1 "$BATT/capacity")")"; _fs_ov=0; _fs_chg=0; _fs_i=0
-  while [ "$_fs_i" -lt "${STRESS_HITS:-12}" ]; do
+  while [ "$_fs_v" = CLEAN ] && [ "$_fs_i" -lt "${STRESS_HITS:-12}" ]; do
     stop_check; _fs_changed=0
     while IFS="	" read -r _fs_node _fs_ev _fs_orig; do
-      wr "$_fs_node" "$_fs_ev" || _fs_changed=1
+      wr "$_fs_node" "$_fs_ev" || _fs_v=WRITE-FAILED
       if ! { command -v mtk_current_flag >/dev/null 2>&1 && mtk_current_flag "$_fs_node"; }; then
         [ "$(rd "$_fs_node" | sed -n '1p')" != "$_fs_ev" ] && _fs_changed=1
       fi
     done < "$_fs_nodes"
-    sleep 1; [ "$_fs_changed" = 1 ] && _fs_ov=$(( _fs_ov + 1 ))
-    [ "$(chg_now)" = 1 ] && _fs_chg=$(( _fs_chg + 1 ))
-    _fs_i=$(( _fs_i + 1 )); over && break
+    [ "$_fs_changed" = 1 ] && _fs_ov=$(( _fs_ov + 1 ))
+    [ "$_fs_v" = CLEAN ] || break
+    # Some ABIs restart their asynchronous transition even on identical writes.
+    if ! fstress_wait 0 reassert; then
+      _fs_v="$FS_REASON"; [ "$_fs_v" = NO-TRANSITION ] && _fs_v=NO-PAUSE
+      break
+    fi
+    [ "$FS_SAMPLE" = 1 ] && _fs_chg=$(( _fs_chg + 1 ))
+    _fs_i=$(( _fs_i + 1 ))
   done
-  _fs_c1="$(san "$(read1 "$BATT/capacity")")"; _fs_capd=$(( _fs_c1 - _fs_c0 ))
-  while IFS="	" read -r _fs_node _fs_ev _fs_orig; do [ -n "$_fs_orig" ] && wr "$_fs_node" "$_fs_orig"; done < "$_fs_nodes"
+  # A switch that needs constant reassertion is not a sustained hold. Keep it
+  # engaged without writes even when its getter agrees with the requested value.
   _fs_ho=
-  if [ "$_fs_chg" = 0 ] && [ "$_fs_ov" -ge 3 ] 2>/dev/null && ! over; then
-    recover_online 8 >/dev/null 2>&1; sleep 2
-    while IFS="	" read -r _fs_node _fs_ev _fs_orig; do wr "$_fs_node" "$_fs_ev"; done < "$_fs_nodes"
-    _fs_ho=held; _fs_w=0
-    while [ "$_fs_w" -lt "${STRESS_HANDSOFF:-20}" ]; do
-      stop_check; sleep 2; _fs_w=$(( _fs_w + 2 ))
-      [ "$(chg_now)" = 1 ] && { _fs_ho=leaked; break; }
-    done
-    while IFS="	" read -r _fs_node _fs_ev _fs_orig; do [ -n "$_fs_orig" ] && wr "$_fs_node" "$_fs_orig"; done < "$_fs_nodes"
-    log "  $_fs_lbl: read-back never matched, so measured by current: written once, left alone ${_fs_w}s -> charging $([ "$_fs_ho" = held ] && echo 'stayed off' || echo 'came back')"
+  if [ "$_fs_v" = CLEAN ]; then
+    if fstress_hold "${STRESS_HANDSOFF:-20}"; then _fs_ho=held; else _fs_v="$FS_REASON"; fi
   fi
-  _fs_v="$(fstress_verdict "$_fs_ov" "$_fs_i" "$_fs_capd" "$_fs_cls" "$_fs_chg" "$_fs_ho")"
-  log "  $_fs_lbl: hammered ${_fs_i}x -> firmware overrode ${_fs_ov}/${_fs_i}, charging leaked ${_fs_chg}/${_fs_i}, capacity ${_fs_capd}% -> $_fs_v"
-  _fs_cycle=0; _fs_cycle_bad=0; _fs_resume_bad=0; _fs_cycles="${STRESS_CYCLES:-2}"; _fs_hold="${STRESS_CYCLE_HOLD:-6}"
+  _fs_c1="$(san "$(read1 "$BATT/capacity")")"; _fs_capd=$(( _fs_c1 - _fs_c0 ))
+  if [ "$_fs_v" = CLEAN ]; then
+    _fs_v="$(fstress_verdict "$_fs_ov" "$_fs_i" "$_fs_capd" "$_fs_cls" "$_fs_chg" "$_fs_ho")"
+  fi
+  log "  $_fs_lbl: settled samples=$_fs_i readback-mismatches=$_fs_ov charging=$_fs_chg passive=$_fs_ho capacity_delta=$_fs_capd -> $_fs_v"
+  while IFS="	" read -r _fs_node _fs_ev _fs_orig; do
+    wr "$_fs_node" "$_fs_orig" || _fs_v=RESTORE-FAILED
+  done < "$_fs_nodes"
+  _fs_cycle=0; _fs_resume_bad=0; _fs_cycles="${STRESS_CYCLES:-2}"
+  if [ "$_fs_v" = CLEAN ] && ! fstress_wait 1 resume 90; then
+    _fs_v="$FS_REASON"
+    [ "$_fs_v" != NO-TRANSITION ] || { _fs_v=RESUME-FAIL; _fs_resume_bad=1; }
+  fi
   while [ "$_fs_v" = CLEAN ] && [ "$_fs_cycle" -lt "$_fs_cycles" ]; do
-    while IFS="	" read -r _fs_node _fs_ev _fs_orig; do wr "$_fs_node" "$_fs_ev"; done < "$_fs_nodes"
-    sleep "$_fs_hold"
-    [ "$(chg_now)" = 1 ] && _fs_cycle_bad=$(( _fs_cycle_bad + 1 ))
-    while IFS="	" read -r _fs_node _fs_ev _fs_orig; do [ -n "$_fs_orig" ] && wr "$_fs_node" "$_fs_orig"; done < "$_fs_nodes"
-    _fs_wait=0
-    while [ "$_fs_wait" -lt 12 ] && [ "$(chg_now)" != 1 ]; do sleep 2; _fs_wait=$(( _fs_wait + 2 )); done
-    [ "$(chg_now)" = 1 ] || _fs_resume_bad=$(( _fs_resume_bad + 1 ))
+    while IFS="	" read -r _fs_node _fs_ev _fs_orig; do
+      wr "$_fs_node" "$_fs_ev" || _fs_v=WRITE-FAILED
+    done < "$_fs_nodes"
+    if [ "$_fs_v" = CLEAN ] && ! fstress_wait 0 cycle-engage; then
+      _fs_v="$FS_REASON"; [ "$_fs_v" = NO-TRANSITION ] && _fs_v=NO-PAUSE
+    fi
+    if [ "$_fs_v" = CLEAN ] && ! fstress_hold "${STRESS_CYCLE_HOLD:-6}"; then _fs_v="$FS_REASON"; fi
+    while IFS="	" read -r _fs_node _fs_ev _fs_orig; do
+      wr "$_fs_node" "$_fs_orig" || _fs_v=RESTORE-FAILED
+    done < "$_fs_nodes"
+    if [ "$_fs_v" = CLEAN ] && ! fstress_wait 1 cycle-resume 90; then
+      _fs_v="$FS_REASON"
+      [ "$_fs_v" != NO-TRANSITION ] || { _fs_v=RESUME-FAIL; _fs_resume_bad=1; }
+    fi
     _fs_cycle=$(( _fs_cycle + 1 ))
   done
-  if [ "$_fs_cycle_bad" -gt 0 ] 2>/dev/null; then _fs_v="CYCLE-NO-PAUSE ($_fs_cycle_bad/$_fs_cycle)"
-  elif [ "$_fs_resume_bad" -gt 0 ] 2>/dev/null; then _fs_v="CYCLE-RESUME-FAIL ($_fs_resume_bad/$_fs_cycle)"; fi
-  [ "$_fs_cycle" -gt 0 ] 2>/dev/null && log "  $_fs_lbl: cycled pause/resume ${_fs_cycle}x -> no-pause=$_fs_cycle_bad resume-fail=$_fs_resume_bad -> $_fs_v"
+  log "  $_fs_lbl: pause/resume cycles=$_fs_cycle -> $_fs_v"
   recover_online 8 >/dev/null 2>&1
   if [ "$_fs_v" != CLEAN ]; then
-    log "    -> DISCARDED ($_fs_v): it failed the sustained functional/cycle gate. This OVERRIDES this switch's 'working' line higher in the report -- do NOT use it. Re-picking the next-best finalist."
-    REASSERT="$REASSERT|$_fs_lbl"; STUCKS="$STUCKS|$_fs_lbl"; RESUMES="$RESUMES|$_fs_lbl=STUCK"
+    case "$_fs_v" in
+      DEADLINE|THERMAL|UNKNOWN-*|INCONCLUSIVE-*)
+        log "    -> INCONCLUSIVE ($_fs_v): not confirmed; earlier evidence retained with needs-test confidence."
+        return 0;;
+    esac
+    log "    -> DISCARDED ($_fs_v): failed the functional gate. Re-picking the next-best finalist."
+    REASSERT="$REASSERT|$_fs_lbl"
+    # A hold failure is not evidence of a failed resume or a latching switch.
+    if [ "$_fs_resume_bad" = 1 ]; then
+      STUCKS="$STUCKS|$_fs_lbl"; RESUMES="$RESUMES|$_fs_lbl=STUCK"
+    fi
     drop_finalist "$_fs_lbl" "$_fs_cfg"
     if [ "$_fs_lbl" = "$le_enf" ]; then
-      LEVELOK="$(printf '%s\n' "$LEVELOK" | tr '|' '\n' | grep -vxF "$le_enf" 2>/dev/null | sed '/^$/d' | tr '\n' '|')"
-      le_enf=; LVL_BY_ACC=0
+      LEVELOK="$(list_drop "$LEVELOK" "$le_enf")"; le_enf=; LVL_BY_ACC=0
     fi
     return 1
   fi
@@ -846,7 +1009,7 @@ finalist_stress(){
 
 note_for(){ case "$1" in
   native-level)   echo "firmware limit -- reliable and no battery cycling when it truly enforces";;
-  cut)            echo "hard cut -- most reliable, can never overcharge; battery cycles a little";;
+  cut)            echo "charge stop observed; charger-powered bypass not established";;
   bypass)         echo "gentlest (battery idle), but verify it holds -- charge-pump phones can fake idle";;
   drain)          echo "stops charge but the battery slowly drains while plugged";;
   native-accepts) echo "firmware limit accepts the value but enforcement is unconfirmed -- re-test at your real cap";;
@@ -885,7 +1048,8 @@ artifact_kind(){
 
 acca_sign(){ case "$1" in inverted) echo n;; normal) echo p;; esac; }
 pol_conflict(){
-  [ -n "$1" ] && [ "$3" = 1 ] && [ "$4" = high ] && [ "$1" != "$2" ] && { echo 1; return; }; echo 0; }
+  case "$4" in high|med) :;; *) echo 0; return;; esac
+  [ -n "$1" ] && [ "$3" = 1 ] && [ "$1" != "$2" ] && { echo 1; return; }; echo 0; }
 
 base_state_safe(){
   case "$2" in Charging|charging)
@@ -911,6 +1075,81 @@ conf_resume(){ _crc="$1"; _crl="$2"; _crr="$3"
 unit_pick(){ [ "${2:-0}" = 1 ] && { printf '%s' "$1"; return; }
   case "${3:-}" in uA*|microamp*) printf uA;; mA*|milliamp*) printf mA;; *) printf '%s' "$1";; esac; }
 
+input_sample(){
+  local d n u v uv raw digits prior b0 i0 battery delta specific_low seen=0 uncertain=0 CHGIN_UNIT=${CHGIN_UNIT:-}
+  [ "$CHGIN_UNIT" != unknown ] || CHGIN_UNIT=
+  # Re-evaluate dormant inputs on every probe; a cached unknown is not a zero reading.
+  for d in "${PSY:-/sys/class/power_supply}"/*; do
+    [ "$d" = "${BATT:-}" ] && continue
+    [ "$(read1 "$d/online")" = 1 ] || continue
+    case "$(read1 "$d/type")" in
+      [Bb]attery|BMS|bms) continue;;
+      USB*|Mains|Wireless|[Ww]ireless) :;;
+      *) case "${d##*/}" in usb|ac|dc|wireless|main-charger) :;; *) continue;; esac;;
+    esac
+    specific_low=0
+    for n in "$d/input_current_now" "$d/current_now"; do
+      [ -r "$n" ] || continue
+      [ "$n" = "${CURF:-}" ] && continue
+      [ -n "${CURF:-}" ] && [ "$(readlink -f "$n")" = "$(readlink -f "$CURF")" ] && continue
+      seen=1
+      raw="$(rd "$n")"
+      digits=${raw% *}; digits=${digits#-}; digits=${digits#+}
+      case "$digits" in ''|*[!0-9]*) uncertain=1; continue;; esac
+      [ "${#digits}" -le 9 ] || { uncertain=1; continue; }
+      if [ "$n" = "$d/input_current_now" ] && [ "$(san "$digits")" = 0 ]; then specific_low=1; fi
+      # A generic current reading cannot overrule a measured low input on the same supply.
+      if [ "$n" = "$d/current_now" ] && [ "$specific_low" = 1 ]; then uncertain=1; continue; fi
+      case "$raw" in *' mA') u=mA;; *' uA') u=uA;; *) u="$(node_unit "$n")";; esac
+      v="$(rd_current "$n" "$u")" || { uncertain=1; continue; }
+      [ "$n" = "$d/input_current_now" ] && [ "$v" -le "${IDLE:-10000}" ] && specific_low=1
+      [ "$v" -ge 0 ] 2>/dev/null || { uncertain=1; continue; }
+      if [ "${INPUT_BASELINE:-0}" = 1 ]; then
+        battery="$(rd_current "${CURF:-}")"
+        [ -n "$battery" ] && printf '%s %s %s\n' "$n" "$v" "$battery" >> "$BK/input-baseline"
+        continue
+      fi
+      [ "$v" -gt "${IDLE:-10000}" ] || continue
+      if [ -s "${BK:-}/input-baseline" ]; then
+        prior="$(awk -v n="$n" '$1==n {print $2, $3; exit}' "$BK/input-baseline")"
+        read -r i0 b0 <<EOF
+$prior
+EOF
+        battery="$(rd_current "${CURF:-}")"
+        if [ "$v" = "$i0" ] && [ -n "$battery" ] && [ -n "$b0" ]; then
+          delta=$((battery - b0)); delta=${delta#-}
+          # An unchanged input through a large pack-current transition may be latched telemetry.
+          [ "$delta" -le "${THR:-50000}" ] || { uncertain=1; continue; }
+        fi
+      fi
+      uv="$(voltage_uv "$d/voltage_now")"
+      [ "$uv" -gt 0 ] && [ "$v" -le 20000000 ] || { uncertain=1; continue; }
+      printf 'flowing %s %s %s %s\n' "$n" "$v" "$u" "$uv"
+      return
+    done
+  done
+  if [ "$seen" = 1 ] && [ "$uncertain" = 0 ]; then echo low; else echo unknown; fi
+}
+
+input_flowing(){
+  local first second state n v u uv
+  first="$(input_sample)"
+  case "$first" in flowing\ *) :;; *) return 1;; esac
+  # A one-read transient must not upgrade a stopped battery to charger-powered idle.
+  sleep 1
+  second="$(input_sample)"
+  case "$second" in flowing\ *) :;; *) return 1;; esac
+  read -r state n v u uv <<EOF
+$second
+EOF
+  case "$first" in "flowing $n "*) :;; *) return 1;; esac
+  if [ -n "${BK:-}" ] && [ -d "$BK" ]; then
+    printf '%s source=%s current_uA=%s unit=%s voltage_uV=%s evidence=two-positive-input-samples\n' \
+      "$(date +%s)" "$n" "$v" "$u" "$uv" >> "$BK/input-evidence" 2>/dev/null
+  fi
+  return 0
+}
+
 classify_held(){
   local cin onl v
   if [ "$BLINDV" = 1 ]; then
@@ -924,7 +1163,7 @@ classify_held(){
         if [ "$_bccda" -le 120000 ]; then
           [ "$_bccd" -lt -500 ] && { echo DRAIN; return; }
           if [ "$_bccda" -lt 500 ]; then
-            if online_now && [ -n "$CHGIN" ] && [ "$(abs "$(rd_current "$CHGIN")")" -gt "$IDLE" ] 2>/dev/null; then echo BYPASS; else echo CUT; fi
+            if online_now && input_flowing; then echo BYPASS; else echo CUT; fi
             return
           fi
           [ "$_bccd" -gt 500 ] && { echo NOT-HELD; return; }
@@ -939,7 +1178,7 @@ classify_held(){
   if [ "${WEAK_CHARGER:-0}" != 1 ] && [ "$(sgn "$CL")" != "$CHGDIR" ] && [ "$(abs "$CL")" -gt "$IDLE" ] 2>/dev/null; then echo DRAIN; return; fi
   if [ "$(is_idle "$CL")" = 1 ]; then
     onl=1; online_now || onl=0
-    cin=0; [ -n "$CHGIN" ] && { v="$(abs "$(rd_current "$CHGIN")")"; [ "$v" -gt "$IDLE" ] 2>/dev/null && cin=1; }
+    cin=0; input_flowing && cin=1
     if [ "$onl" = 0 ]; then echo CUT-input
     elif [ "$cin" = 1 ]; then echo BYPASS
     else echo CUT; fi
@@ -1006,11 +1245,11 @@ label_path(){ local lpp; lpp="$1"
 selftest(){ _sp=0; _sf=0
   _ck(){ if [ "$2" = "$3" ]; then _sp=$((_sp+1)); else echo "  FAIL $1: got='$2' want='$3'"; _sf=$((_sf+1)); fi; }
   echo "== AMPS v$V self-test (pure polarity + state) =="
-  _ck chg+pos    "$(learn_chgdir Charging p 1)"        "p high"
-  _ck chg+neg    "$(learn_chgdir Charging n 1)"        "n high"
-  _ck dis+pos    "$(learn_chgdir Discharging p 1)"     "n high"
-  _ck dis+neg    "$(learn_chgdir Discharging n 1)"     "p high"
-  _ck notchg+pos "$(learn_chgdir 'Not charging' p 1)"  "n high"
+  _ck chg+pos    "$(learn_chgdir Charging p 1)"        "p med"
+  _ck chg+neg    "$(learn_chgdir Charging n 1)"        "n med"
+  _ck dis+pos    "$(learn_chgdir Discharging p 1)"     "n med"
+  _ck dis+neg    "$(learn_chgdir Discharging n 1)"     "p med"
+  _ck notchg+pos "$(learn_chgdir 'Not charging' p 1)"  "n med"
   _ck idle+neg   "$(learn_chgdir Idle n 1)"            "n med"
   _ck full+pos   "$(learn_chgdir Full p 1)"            "p med"
   _ck unk+pos    "$(learn_chgdir Unknown p 1)"         "p med"
@@ -1053,6 +1292,14 @@ selftest(){ _sp=0; _sf=0
   _ck up_no_acc    "$(unit_pick uA 0 '')"                       uA
   _ck up_junk_acc  "$(unit_pick mA 0 wat)"                      mA
   _ck reco_native     "$(reco_pick nat bx cx ux dx ax tx)"     "nat|native-level"
+  LVL_DRAIN=
+  _ck lp_keep         "$(lvl_pick nat cx)"                     nat
+  LVL_DRAIN="|nat"
+  _ck lp_drain_cut    "$(reco_pick "$(lvl_pick nat cx)" '' cx '' '' '' '')"  "cx|cut"
+  _ck lp_drain_byp    "$(reco_pick "$(lvl_pick nat bx)" bx '' '' '' '' '')"  "bx|bypass"
+  _ck lp_drain_alone  "$(reco_pick "$(lvl_pick nat '')" '' '' '' dx '' '')" "nat|native-level"
+  _ck lp_drain_other  "$(lvl_pick other cx)"                   other
+  LVL_DRAIN=
   _ck reco_bypassV    "$(reco_pick '' bx cx ux dx ax tx)"      "bx|bypass"
   _ck reco_cut        "$(reco_pick '' '' cx '' dx ax tx)"      "cx|cut"
   _ck reco_unverif_bp "$(reco_pick '' '' '' ux dx ax tx)"      "ux|bypass"
@@ -1063,7 +1310,7 @@ selftest(){ _sp=0; _sf=0
   _ck reco_bypassV_beats_cut       "$(reco_pick '' bx cx '' '' '' '')"  "bx|bypass"
   _ck reco_bypass_beats_cut        "$(reco_pick '' '' cx bx '' '' '')"  "bx|bypass"
   _ck reco_unverified_bypass_only  "$(reco_pick '' '' '' bx '' '' '')"  "bx|bypass"
-  _ck note_cut       "$(note_for cut)"     "hard cut -- most reliable, can never overcharge; battery cycles a little"
+  _ck note_cut       "$(note_for cut)"     "charge stop observed; charger-powered bypass not established"
   _ck note_bypass_y  "$([ -n "$(note_for bypass)" ] && echo y)"  y
   _ck note_unknown   "$(note_for zzz)"     ""
   _ck split_lbl  "$(_lblof 'charge_control_limit=6|bypass')"  "charge_control_limit=6"
@@ -1124,16 +1371,16 @@ selftest(){ _sp=0; _sf=0
   _ck san_plain      "$(san 435486)"  435486
   _ck san_neg        "$(san -250)"    -250
   _ck lcd_full_p     "$(learn_chgdir Full p 1)"          "p med"
-  _ck lcd_disch_p    "$(learn_chgdir Discharging p 1)"   "n high"
-  _ck lcd_charging   "$(learn_chgdir Charging p 1)"      "p high"
+  _ck lcd_disch_p    "$(learn_chgdir Discharging p 1)"   "n med"
+  _ck lcd_charging   "$(learn_chgdir Charging p 1)"      "p med"
   _ck fs_clean       "$(fstress_verdict 0 12 0)"    CLEAN
   _ck fs_clean_stray "$(fstress_verdict 1 12 0)"    CLEAN
   _ck fs_clean_short "$(fstress_verdict 2 12 0)"    CLEAN
   _ck fs_rearm_all   "$(fstress_verdict 12 12 0)"   REARM
   _ck fs_rearm_qtr   "$(fstress_verdict 4 12 0)"    REARM
   _ck fs_rearm_min   "$(fstress_verdict 3 12 0)"    CLEAN
-  _ck fs_leak_flat   "$(fstress_verdict 0 12 1)"    LEAK
-  _ck fs_leak_over   "$(fstress_verdict 12 12 2)"   LEAK
+  _ck fs_leak_flat   "$(fstress_verdict 0 12 1)"    INCONCLUSIVE-CAPACITY
+  _ck fs_leak_over   "$(fstress_verdict 12 12 2)"   INCONCLUSIVE-CAPACITY
   _ck fs_live_leak   "$(fstress_verdict 0 12 0 bypass 12)" LEAK
   _ck fs_live_stray  "$(fstress_verdict 0 12 0 bypass 2)"  CLEAN
   _ck fs_lvl_churn   "$(fstress_verdict 12 12 0 native-level)" CLEAN
@@ -1141,7 +1388,7 @@ selftest(){ _sp=0; _sf=0
   _ck fs_lvl_capd5   "$(fstress_verdict 12 12 5 native-level)" CLEAN
   _ck fs_lvl_qtr     "$(fstress_verdict 4 12 0 native-level)"  CLEAN
   _ck fs_cut_rearm   "$(fstress_verdict 12 12 0 cut)"          REARM
-  _ck fs_cut_leak    "$(fstress_verdict 0 12 1 cut)"           LEAK
+  _ck fs_cut_leak    "$(fstress_verdict 0 12 1 cut)"           INCONCLUSIVE-CAPACITY
   _ck fs_leak_neg    "$(fstress_verdict 0 12 -1)"   CLEAN
   _ck fs_bad_input   "$(fstress_verdict x y z)"     CLEAN
   _ck ft_a3_ccl      "$(fstress_thermal 6 && echo T || echo F)"    T
@@ -1194,6 +1441,7 @@ selftest(){ _sp=0; _sf=0
 
   _chd(){ BLINDV=0; CHGDIR=p; CHGIN=; WEAK_CHARGER=0; THR=50000; IDLE=10000; CL="$1"
     online_now(){ return 0; }; read_st(){ echo Charging; }; ex(){ return 1; }
+    input_sample(){ echo unknown; }
     classify_held; }
   _ck ch_idle     "$(_chd 5000)"    CUT
   _ck ch_trickle  "$(_chd 30000)"   THROTTLE
@@ -1222,26 +1470,34 @@ med3(){ a="$1"; b="$2"; c="$3"
 # behind. icl_repair then skips any entry whose original is 0 (it cannot tell a real 0 from this
 # one), and the restore replays 0 -- leaving the port at 0 A with nothing reporting a fault.
 #
-# So: do not RECORD a 0 for a current-limit node. Leaving it unlisted means the next snap_add for
-# that node captures a real value, which is the whole point of the snapshot. Scoped to */current_max
-# only, matching icl_repair's own filter: a 0 is a meaningful original for input_suspend and friends
-# and must still be recorded there.
-snap_add(){ ex "$1" || return 0; grep -qxF "$1" "$SNLIST" 2>/dev/null && return 0
-  kernel_owned_probe "$1" && return 0
+# Do not probe a current-limit node against a collapsed zero baseline. A later
+# snap_add can capture a positive baseline. Scoped to */current_max only: zero is
+# a meaningful original for input_suspend and other boolean controls.
+snap_add(){
+  local value
+  ex "$1" || return 1
+  kernel_owned_probe "$1" && return 1
   case "$1" in */apsd_rerun|*/rerun_aicl) return 0;; esac
-  # The MMI flag has no getter. Restore its known enable value, never a guessed cap.
+  # These write-only flags have no getter; defaults_native restores known enable.
   mtk_current_flag "$1" && return 0
-  _sav="$(rd "$1" | sed -n '1p')"
-  case "$1" in
-    */current_max)
-      case "${_sav:-x}" in ''|0) return 0;; esac
-    ;;
-  esac
-  printf '%s\n' "$1" >> "$SNLIST"; printf '%s\t%s\n' "$1" "$_sav" >> "$SNAP"
+  [ -f "$SNAP" ] || return 1
+  # The durable snapshot is authoritative, even if writing its index failed.
+  awk -F'	' -v p="$1" '$1==p && $2!=""{found=1} END{exit !found}' "$SNAP" 2>/dev/null && return 0
+  value="$(rd "$1" | sed -n '1p')"
+  [ -n "$value" ] || return 1
+  case "$1" in */current_max) [ "$value" != 0 ] || return 1;; esac
+  printf '%s\t%s\n' "$1" "$value" >> "$SNAP" || return 1
+  # Some Android shells report a successful builtin write even when storage
+  # refuses it. Read the saved value back before touching the hardware.
+  awk -F'\t' -v p="$1" -v v="$value" '$1==p && $2==v{found=1} END{exit !found}' "$SNAP" 2>/dev/null || return 1
+  printf '%s\n' "$1" >> "$SNLIST" || :
+  return 0
 }
+
 now(){ rd /proc/uptime | cut -d. -f1; }
 START="$(san "$(now)")"
 over(){ n="$(san "$(now)")"; [ "$n" -gt 0 ] || return 1; [ $(( n - START )) -ge "$MAXSEC" ]; }
+over_by(){ n="$(san "$(now)")"; [ "$n" -gt 0 ] || return 1; [ $(( n - START + $1 )) -ge "$MAXSEC" ]; }
 
 NAME_RE='charg|enable|suspend|disable|bypass|ichg|fcc|aicr|input_current|constant_charge|current_max|chg_en|wired_chg|charge_disable|charging_enable|batt_full|stop_level|start_level|control_(end|start)|upper_limit|mmi|slate_mode|night_charg|charger_limit|chg_enable|smart_charging|batt_protect|charging_state|charge_pause|slow_charg'
 DENY_RE='uevent|/type$|/present$|/status$|/health$|_raw|counter|_now$|_avg$|charge_full|cycle|voltage|temp|therm|time_to|/power/|subsystem|charge_log|safety_timer|factory|test_mode|/fg_|_fg/|batt_range|update_now|/capacity$|hiz|power_path|store_mode|regulator|/otg|vbus|wireless_boost|cool_mode|cool_down|system_temp|temp_cool|step_charg|restricted|brightness|/led|of_node|/driver/|/module/|/wakeup|/sections/|/notes/|modalias|driver_override|nafg|daemon_disable|/device/modalias|/device/power_supply/'
@@ -1250,19 +1506,29 @@ DDIRS="$PSY /sys/class/qcom-battery /sys/class/oplus_chg /sys/class/oplus_chg/ba
 DDIRS_ALL="$DDIRS"
 
 state_dump(){
-  local d f v
+  local d f v _nl _sd0 _sd1 _sdb
+  _sd0="$(san "$(now)")"; _nl="$(printf '\nx')"; _nl="${_nl%x}"
   true > "$1"
+  [ -n "${RDM:-}" ] && _sdb="$(bootid)"
   { for d in $DDIRS_ALL; do ex "$d" || continue
-      { if [ "$HAVE_TO" = 1 ]; then timeout "$TO" find -L "$d" -maxdepth 2 -type f 2>/dev/null; else find -L "$d" -maxdepth 2 -type f 2>/dev/null; fi; } | awk '!seen[$0]++' | sed -n '1,300p' | while read -r f; do
-        printf '%s' "$f" | grep -Eq "$DENY_RE" && continue
-        printf '%s' "$f" | grep -Eq "$DIFF_DENY" && continue
-        v="$(rd1 "$f" | sed -n '1p' | tr '|\t' '__' | pclean | cut -c1-40)"
-        printf '%s|%s\n' "$f" "$v"
+      if [ -n "${_sdb:-}" ]; then
+        rdd_has "$d" && continue
+        [ "${2:-}" = held ] || { printf '%s\t%s\n' "$d" "$_sdb" 2>/dev/null > "$RDM" || :; sync 2>/dev/null || :; }
+      fi
+      { if [ "$HAVE_TO" = 1 ]; then timeout "$TO" find -L "$d" -maxdepth 2 -type f 2>/dev/null; else find -L "$d" -maxdepth 2 -type f 2>/dev/null; fi; } | awk '!seen[$0]++' | sed -n '1,300p' \
+        | grep -Eiv "$DENY_RE" | grep -Ev "$DIFF_DENY" | while read -r f; do
+        v="$(rd1 "$f")"
+        printf '%s\t%s\n' "$f" "${v%%"$_nl"*}"
       done
-    done; } | sort -u > "$1"
+    done; [ -z "${_sdb:-}" ] || { rm -f "$RDM" 2>/dev/null; sync 2>/dev/null; }; } | LC_ALL=C tr -dc ' -~\t\n' | tr '|' '_' \
+    | awk -F'\t' '{ v = $2; for (i = 3; i <= NF; i++) v = v "_" $i; print $1 "|" substr(v, 1, 40) }' | sort -u > "$1"
+  _sd1="$(san "$(now)")"
+  [ "$_sd0" -gt 0 ] && [ $(( _sd1 - _sd0 )) -gt "${SD_SECS:-0}" ] && SD_SECS=$(( _sd1 - _sd0 )); return 0
 }
 diff_pairs(){ awk -F'|' 'NR==FNR{a[$1]=$2;next} ($1 in a)&&a[$1]!=$2{print $1"|"a[$1]"|"$2}' "$1" "$2" 2>/dev/null; }
-DANGER_RE='ship|power_off|poweroff|reboot|shut_down|factory|calib|fw_|firmware|flash|erase|wipe|charging_policy|moisture|water_det|usb_sel|cc_toggle|typec|port_mode|role_|_role|otg|boost|vbus|fastchg_fw|reverse|tx_mode|wireless_tx|wls_|usbpd|pd_active|pdo|vconn|cc_orient|jeita|vfloat|float_volt|_fv$|iterm|aging|atest|mtbf|fuelgauge|cw201|max172|nvmem|nvm|sram|otp|profile|model_data|regulator|power_path|hiz|parallel_disable'
+# A current ceiling can accept zero but reject its saved value under a thermal cap.
+# It is not a reversible switch; keep it out of every discovery lane.
+DANGER_RE='(^|/)restrict_cur$|(^|[/_])(cali|calibration|calibrate)(_|$)|deep_dischg|battery_ui_|battery_used_flag|sili_spare_power|/item_id$|/device/data$|ship|power_off|poweroff|reboot|shut_down|factory|calib|fw_|firmware|flash|erase|wipe|charging_policy|moisture|water_det|usb_sel|cc_toggle|typec|port_mode|role_|_role|otg|boost|vbus|fastchg_fw|reverse|tx_mode|wireless_tx|wls_|usbpd|pd_active|pdo|vconn|cc_orient|jeita|vfloat|float_volt|_fv$|iterm|aging|atest|mtbf|fuelgauge|cw201|max172|nvmem|nvm|sram|otp|profile|model_data|regulator|power_path|hiz|parallel_disable'
 
 val_class(){ case "$1" in
     on|off|enabled|disabled|true|false) return 0;;
@@ -1280,27 +1546,19 @@ safe_to_write(){ st_bn="${1##*/}"
   bl_has "$1" && return 1
   [ "${UNKNOWN:-0}" = 1 ] && return 1
   printf '%s' "$1" | grep -Eiq "$DANGER_RE" && return 1
-  printf '%s' "$st_bn" | grep -Eq "$EFFECT_RE" && return 1
+  printf '%s' "$st_bn" | grep -Eiq "$EFFECT_RE" && return 1
   printf '%s' "$st_bn" | grep -Eq "^($TRUST_RE)$" && return 0
   return 1; }
 SUPERDENY_RE='cc_soc|/soc$|_soc$|msoc|rsoc|soc_now|soc_ajust|soc_adjust|coulomb|/bms|_bms|-bms|/fuel|gauge|/fg_|_fg$|/maxfg/|cc_step|cv_step|usb_role|typec|moisture|/lpd|pd_disabled|pd_current|pd_curr|pdo_|pps_|apdo|/vreg|temp|therm|batt_verify|pagenumber|authen'
-SHAPEDENY_RE='reset|reboot|shutdown|poweroff|/display|panel|backlight|/lcd|modem|/radio|baseband|/fan|/gpio|/led|/key|vibrat|haptic|camera|torch|/cpu|/clk|/dma|/rtc|/nfc|/wlan|/wifi|/bt_|bluetooth|/sim|sdcard|/sec_|sysrq|crash|panic|/dump|recovery|fastboot|download|/audio|/sound|/sensor|proximity|fingerprint|host_mode|dual_role|peripheral|latch|fuse|efuse|oneshot|one_shot|write_protect|wprotect|_lock$|/lock|perm_|_perm$|align|sbu|force_epp|contaminant|accessor|sink_current|sdp_enum|update_sdp|qien|aacp|aafv|aacr|cal_mode|cal_state|sr_state|_state$|_status$|_type$|_filtered|has_wlc|txdone|rxdone|txbusy|aicl_delay|aicl_icl|irq_hpd|trickle_dry|trickle_version|trickle_cnt_thr|/count$|usb_limit|/compatibility|log_current|resistance_id|/wireless/device/|/frs$|gpp_enhanced|mitigate_threshold|negopower|rxlen|dc_icl|short_c_|call_mode|time_zone|em_mode|endurance|bcc_|ufcs|voocchg|ppschg|quick_mode|chg_i2c|i2c_err|notify_code|batt_cb|smartchg|parallel_chg|_?learn|fake_|referance_|reference_power|constant_power|remaining_time|average_current|/deltafv|over_peak|battmoni|battcont|blank_status|hifi_|cid_status|chip_ok|_online$|_present$|smart_batt|smb_iin|_iin$|bus_delta|bus_current|tfullq|tremq|fcc_soh|fg1_fastcharge|verify_slave|bap_match|last_node|nvt_|force_.*update|_update_ops|pairing|first_usage|usage_date|dp_dm|comp_clamp|toggle_stat|_reason$|apsd|connector_type|adapter_cc|hvdcp|pe_start'
+SHAPEDENY_RE='reset|reboot|shutdown|poweroff|/display|panel|backlight|/lcd|modem|/radio|baseband|/fan|/gpio|/led|/key|vibrat|haptic|camera|torch|/cpu|/clk|/dma|/rtc|/nfc|/wlan|/wifi|/bt_|bluetooth|/sim|sdcard|/sec_|sysrq|crash|panic|/dump|recovery|fastboot|download|/audio|/sound|/sensor|proximity|fingerprint|host_mode|dual_role|peripheral|latch|fuse|efuse|oneshot|one_shot|activat|write_protect|wprotect|_lock$|/lock|perm_|_perm$|align|sbu|force_epp|contaminant|accessor|sink_current|sdp_enum|update_sdp|qien|aacp|aafv|aacr|cal_mode|cal_state|sr_state|_state$|_status$|_type$|_filtered|has_wlc|txdone|rxdone|txbusy|aicl_delay|aicl_icl|irq_hpd|trickle_dry|trickle_version|trickle_cnt_thr|/count$|usb_limit|/compatibility|log_current|resistance_id|/wireless/device/|/frs$|gpp_enhanced|mitigate_threshold|negopower|rxlen|dc_icl|short_c_|call_mode|time_zone|em_mode|endurance|bcc_|ufcs|voocchg|ppschg|quick_mode|chg_i2c|i2c_err|notify_code|batt_cb|smartchg|parallel_chg|_?learn|fake_|referance_|reference_power|constant_power|remaining_time|average_current|/deltafv|over_peak|battmoni|battcont|blank_status|hifi_|cid_status|chip_ok|_online$|_present$|smart_batt|smb_iin|_iin$|bus_delta|bus_current|tfullq|tremq|fcc_soh|fg1_fastcharge|verify_slave|bap_match|last_node|nvt_|force_.*update|_update_ops|pairing|first_usage|usage_date|dp_dm|comp_clamp|toggle_stat|_reason$|apsd|connector_type|adapter_cc|hvdcp|pe_start'
 super_safe(){ _ssbn="${1##*/}"
   bl_has "$1" && return 1
   printf '%s' "$1"     | grep -Eiq "$DANGER_RE"    && return 1
-  printf '%s' "$_ssbn" | grep -Eq  "$EFFECT_RE"    && return 1
-  printf '%s' "$1"     | grep -Eq  "$DENY_RE"      && return 1
+  printf '%s' "$_ssbn" | grep -Eiq  "$EFFECT_RE"    && return 1
+  printf '%s' "$1"     | grep -Eiq  "$DENY_RE"      && return 1
   printf '%s' "$1"     | grep -Eiq "$SUPERDENY_RE" && return 1
   printf '%s' "$1"     | grep -Eiq "$SHAPEDENY_RE" && return 1
   printf '%s' "$_ssbn" | grep -Eqi "$NAME_RE"      || return 1
-  return 0; }
-shape_safe(){ _shpb="${1##*/}"
-  bl_has "$1" && return 1
-  printf '%s' "$1"     | grep -Eiq "$DANGER_RE"    && return 1
-  printf '%s' "$_shpb" | grep -Eq  "$EFFECT_RE"    && return 1
-  printf '%s' "$1"     | grep -Eq  "$DENY_RE"      && return 1
-  printf '%s' "$1"     | grep -Eiq "$SUPERDENY_RE" && return 1
-  printf '%s' "$1"     | grep -Eiq "$SHAPEDENY_RE" && return 1
   return 0; }
 flag_observe(){ case "|$OBSERVED_ONLY|" in *"|$1 "*) :;; *) OBSERVED_ONLY="$OBSERVED_ONLY|$1 $2"; obs_n=$((obs_n+1));; esac; }
 
@@ -1416,9 +1674,105 @@ icl_repair(){
   return 0
 }
 
+# Verify only after the whole replay: coupled nodes may undo earlier writes.
+# Keep exact paths; two supplies can expose the same basename.
+restore_verify(){
+  local p v rb
+  fail=0; rbfails=; rbmoved=; RESTORE_EVIDENCE=0
+  [ -r "$SNAP" ] || { fail=1; rbfails=" saved controls unavailable"; return 1; }
+  true > "$BK/restore-failed.tsv" || { fail=1; rbfails=" verification evidence unavailable"; return 1; }
+  while IFS="	" read -r p v; do
+    [ -n "$p" ] || continue
+    case "$p" in
+      */input_current_limited|*/bcc_parms|*/battery_rm|*/resistance|*/ssoc_details|*/charger_temp|*/die_health) continue;;
+    esac
+    rb="$(rd "$p" | sed -n '1p')"
+    if ex "$p" && [ -n "$rb" ] && [ "$rb" != "$v" ] && fw_moved "$p" "$rb"; then
+      rbmoved="$rbmoved $p($v->$rb)"
+    elif ! ex "$p" || [ -z "$v" ] || [ -z "$rb" ] || [ "$rb" != "$v" ]; then
+      fail=$((fail+1)); rbfails="$rbfails $p(want=$v got=${rb:-unavailable})"
+      printf '%s\t%s\t%s\n' "$p" "$v" "${rb:-unavailable}" >> "$BK/restore-failed.tsv" || return 1
+    fi
+  done < "$SNAP"
+  # A partial/failed evidence write must not make omitted paths look healthy.
+  [ -f "$BK/restore-failed.tsv" ] &&
+    [ "$(wc -l < "$BK/restore-failed.tsv" | tr -d ' ')" = "$fail" ] || {
+      fail=$((fail+1)); rbfails="$rbfails verification evidence incomplete"; return 1;
+    }
+  RESTORE_EVIDENCE=1
+  [ "$fail" -eq 0 ]
+}
+restore_path_clean(){
+  local p key failed ignored
+  p=$1
+  [ "${RESTORE_EVIDENCE:-0}" = 1 ] || return 1
+  ex "$p" || return 1
+  [ -f "$BK/restore-failed.tsv" ] || return 1
+  key="$(readlink -f "$p" 2>/dev/null)"; [ -n "$key" ] || key=$p
+  while IFS="	" read -r failed ignored; do
+    [ "$failed" != "$p" ] || return 1
+    [ "$(readlink -f "$failed" 2>/dev/null)" != "$key" ] || return 1
+  done < "$BK/restore-failed.tsv"
+  return 0
+}
+restore_candidate_clean(){ (
+  # Every triplet matters, including implicit native start/stop partners.
+  set -f; set -- $1
+  [ "$#" -ge 3 ] || exit 1
+  while [ "$#" -ge 3 ]; do
+    restore_path_clean "$1" || exit 1
+    case "$1" in
+      */charge_stop_level)
+        partner="${1%/*}/charge_start_level"
+        if ex "$partner" || grep -qF "$partner" "$SNAP"; then restore_path_clean "$partner" || exit 1; fi;;
+      */charge_control_end_threshold)
+        partner="${1%/*}/charge_control_start_threshold"
+        if ex "$partner" || grep -qF "$partner" "$SNAP"; then restore_path_clean "$partner" || exit 1; fi;;
+    esac
+    shift 3
+  done
+  [ "$#" = 0 ] || { [ "$#" = 1 ] && [ "$1" = -- ]; }
+); }
+restore_publish(){
+  local key value cfg prefix state published_conf
+  [ "${ART_READY:-0}" = 1 ] || return 0
+  if [ ! -s "$ART.tmp" ]; then
+    ART_READY=0; aconf=needs-test
+    rm -f "$ART" "$ART.tmp" "$ART.final"
+    log "  ! result staging unavailable; no verified switch exported"
+    return 1
+  fi
+  state=verified; [ "${fail:-0}" -eq 0 ] || state=incomplete
+  # Never expose a verified result until cleanup has finished. Existing clients
+  # understand needs-test; no new consumer behavior is required to prevent pinning.
+  ( while IFS='=' read -r key value; do
+    case "$key" in
+      conf|alt[0-9]*_conf)
+        if [ "$value" = verified ] && [ "${fail:-0}" -gt 0 ]; then
+          prefix=${key%conf}; [ -n "$prefix" ] && prefix="${prefix}switch" || prefix=charging_switch
+          cfg="$(sed -n "s/^${prefix}=//p" "$ART.tmp" | sed -n '1p')"
+          restore_candidate_clean "$cfg" || value=needs-test
+        fi;;
+      ok) printf 'restoration=%s\nrestoration_unresolved=%s\n' "$state" "${fail:-0}" || exit 1;;
+    esac
+    printf '%s=%s\n' "$key" "$value" || exit 1
+  done < "$ART.tmp" ) > "$ART.final" &&
+    [ "$(tail -n1 "$ART.final" 2>/dev/null)" = ok=1 ] &&
+    mv -f "$ART.final" "$ART" && chmod 0644 "$ART" || {
+      rm -f "$ART" "$ART.final"; log "  ! result publication failed; no verified switch exported"
+    }
+  rm -f "$ART.tmp"; ART_READY=0
+  if [ -s "$ART" ]; then
+    published_conf="$(sed -n 's/^conf=//p' "$ART" | sed -n '1p')"
+    [ -z "$published_conf" ] || aconf=$published_conf
+  else
+    aconf=needs-test
+  fi
+}
+
 restore(){
   [ "$RESTORED" = 1 ] && return; RESTORED=1
-  rm -f "$LYR" 2>/dev/null || :
+  rm -f "$LYR" "$RDM" 2>/dev/null || :
   _RESTORING=1
   echo amps_switchfinder > /sys/power/wake_unlock 2>/dev/null || :
   trap '' INT TERM HUP
@@ -1426,25 +1780,6 @@ restore(){
   if [ "$DID" = 1 ]; then
     log ""; log "===== RESTORING (replaying snapshot to original values) ====="
     defaults_native
-    fail=0; rbfails=
-    if [ -s "$SNAP" ]; then
-      rpass=0
-      while [ $rpass -lt 3 ]; do
-        rpass=$((rpass+1)); fail=0; rbfails=
-      while IFS="	" read -r p v; do
-        [ -n "$p" ] || continue
-        ex "$p" || continue
-        wr "$p" "$v"
-        case "$p" in
-          */input_current_limited|*/bcc_parms|*/battery_rm|*/resistance|*/ssoc_details|*/charger_temp|*/die_health) continue;;
-        esac
-        rb="$(rd "$p" | sed -n '1p')"
-        [ "$rb" = "$v" ] || { fail=$((fail+1)); rbfails="$rbfails ${p##*/}(want=$v got=$rb)"; }
-      done < "$SNAP"
-      [ "$fail" -eq 0 ] && break
-      sleep 1
-      done
-    fi
     sleep 1
     if plugged 2>/dev/null; then
       fst="$(rd "$BATT/status" | sed -n '1p' | pclean)"
@@ -1455,58 +1790,52 @@ restore(){
            case "$fst" in
              Charging|Full) log "  charging re-onlined after an APSD/AICL re-kick (firmware had dropped to online=0)";;
              *) case "${PRE_ST:-}" in
-                  Charging|Full|'') log "  note: charging is not yet reported after replay (status=$fst). Allow firmware and restarted ACC to settle; if charging stays stopped below your limits, unplug and replug once.";;
-                  *) log "  note: status is '$fst', which is what this phone read BEFORE the test started ($PRE_ST) -- the tester did not change it. If you expected charging here, it is the charger/port (see CHARGER / SPEED above), not this run.";;
+                  Charging|Full|'') log "  note: charging is not yet reported during scanner recovery (status=$fst). Allow firmware and restarted ACC to settle; if charging stays stopped below your limits, unplug and replug once.";;
+                  *) log "  note: status is '$fst', which is what this phone read BEFORE the test started ($PRE_ST) -- matching status alone does not prove the cause. Compare the saved controls and current evidence.";;
                 esac ;;
            esac ;;
       esac
     fi
+    # All scanner recovery precedes the final replay and policy handoff.
+    [ -s "$SNAP" ] && icl_repair
+    fail=0; rbfails=
+    if [ -s "$SNAP" ]; then
+      rpass=0
+      while [ $rpass -lt 3 ]; do
+        rpass=$((rpass+1))
+        while IFS="	" read -r p v; do
+          [ -n "$p" ] && [ -n "$v" ] || continue
+          ex "$p" || continue
+          # Refused unchanged probes need no restore write. A failed write that
+          # partially applied still differs and must be replayed.
+          rb="$(rd "$p" | sed -n '1p')"
+          [ -n "$v" ] && [ "$rb" = "$v" ] && continue
+          fw_moved "$p" "$rb" && continue
+          wr "$p" "$v" || log "  [restore-write-failed] $p requested=$v"
+        done < "$SNAP"
+        restore_verify && break
+        sleep 1
+      done
+    else
+      restore_verify || :
+    fi
+    [ -n "${rbmoved:-}" ] && log "  note: the firmware changed$rbmoved itself; AMPS's writes there were refused, so the firmware's value is kept."
+    if [ "$fail" -gt 0 ]; then
+      log "  ! $fail unresolved saved control(s):${rbfails} -- cause unverified; do not treat this as successful restoration."
+    fi
+    restore_publish
+    _restart_note=
+    [ "${ACC_WAS:-0}" != 1 ] || _restart_note="; ACC restart requested"
+    if [ "$fail" -gt 0 ]; then
+      log "===== restoration incomplete: $fail unresolved readback(s)${_restart_note} ====="
+    else
+      log "===== full saved controls verified after recovery, before policy handoff${_restart_note} ====="
+    fi
+    # No scanner control writes or restoration checks after policy takes over.
+  fi
+  restore_publish
     [ "${ACC_WAS:-0}" = 1 ] && for c in /data/adb/vr25/acc/acca /dev/.vr25/acc/acca acca acc; do command -v "$c" >/dev/null 2>&1 && { acc_to "$c" -D restart >/dev/null 2>&1 || acc_to "$c" --daemon restart >/dev/null 2>&1 || acc_to "$c" -D start >/dev/null 2>&1; break; }; done
     [ "${DJS_WAS:-0}" = 1 ] && for _dc in "${DJS_BIN:-}" /data/adb/vr25/djs/djs /dev/.vr25/djs/djs djs; do [ -n "$_dc" ] && command -v "$_dc" >/dev/null 2>&1 && { acc_to "$_dc" --daemon start >/dev/null 2>&1 || acc_to "$_dc" start >/dev/null 2>&1 || acc_to "$_dc" --daemon restart >/dev/null 2>&1; break; }; done
-    [ -s "$SNAP" ] && icl_repair
-    if [ "$fail" -gt 0 ] && [ -s "$SNAP" ]; then
-      _rf2=; _f2=0
-      while IFS="	" read -r _p2 _v2; do
-        [ -n "$_p2" ] || continue
-        case " $rbfails " in *" ${_p2##*/}("*) :;; *) continue;; esac
-        _rb2="$(rd "$_p2" | sed -n '1p')"
-        [ "$_rb2" = "$_v2" ] && continue
-        _f2=$(( _f2 + 1 )); _rf2="$_rf2 ${_p2##*/}(want=$_v2 got=$_rb2)"
-      done < "$SNAP"
-      fail=$_f2; rbfails="$_rf2"
-    fi
-    if [ "$fail" -gt 0 ]; then
-      _swbn="${SUGGEST%% *}"; _swbn="${_swbn##*/}"
-      case " $rbfails " in
-        *" $_swbn("*)
-          log "  ! $fail node(s) did not read back to original:${rbfails} -- charging re-asserted; REBOOT if it still looks stuck."
-          [ -f "$ART" ] && [ -n "$_swbn" ] && { sed -i 's/^conf=verified$/conf=needs-test/' "$ART" 2>/dev/null; log "  ! recommended switch ($_swbn) restore unclean -> verified downgraded to needs-test (AccA re-tests before locking)"; } ;;
-        *)
-          _acnf="$(sed -n 's/^conf=//p' "$ART" 2>/dev/null | sed -n '1p')"
-          case "${rbfails}" in
-            *"got=0)"*|*"got=0 "*)
-              log "  !! $fail node(s) read back ZERO after the replay:${rbfails} -- a zero is not an actuator tracking the charge state, the port is not taking current. If charging stays slow, unplug and replug once; a supply that cannot hold its voltage under load will also do this on its own, with or without a scan." ;;
-            *)
-              log "  note: $fail firmware-volatile node(s) kept the charger's own values:${rbfails} -- these actuators follow the charge state (normal, harmless); the recommended switch restored clean, artifact left ${_acnf:-unchanged}." ;;
-          esac ;;
-      esac
-    fi
-    if plugged 2>/dev/null; then
-      _fsusp="$(read1 "$BATT/input_suspend" 2>/dev/null)"; _fst2="$(rd "$BATT/status" | sed -n '1p' | pclean)"
-      case "$_fst2" in
-        Charging|Full) :;;
-        *) if [ "${_fsusp:-0}" = 1 ]; then
-             _rcap=; [ -n "${PRE_RESUME:-}" ] && _rcap=" (here ~${PRE_RESUME}%)"
-             log "  note: it shows 'not charging' because ACC is back in control and is HOLDING your %-cap (input_suspend=1) -- this is normal ACC behaviour, NOT a fault and NOT the tester; ACC resumes on its own per your pause/resume capacity${_rcap}."
-           else
-             case "${PRE_ST:-}" in
-               Charging|Full|'') log "  note: charger is plugged but not charging (input_suspend=0) -- this charger can need a physical UNPLUG + RE-PLUG to re-negotiate; do that once, or reboot, if it stays this way.";;
-             esac
-           fi ;;
-      esac
-    fi
-    log "===== restored${ACC_WAS:+ + ACC restarted} (REBOOT if charging looks stuck) ====="
-  fi
   rm -f "$RCT" 2>/dev/null || :
   sync 2>/dev/null || :
   chmod 0644 "$OUT" 2>/dev/null
@@ -1520,6 +1849,8 @@ restore(){
     kill -9 "$_wd" 2>/dev/null
   done
 }
+ART_READY=0
+rm -f "$ART.tmp" "$ART.final" 2>/dev/null
 trap restore EXIT
 trap 'restore; trap - EXIT; exit 130' INT TERM HUP
 survivor_check
@@ -1528,15 +1859,15 @@ echo amps_switchfinder > /sys/power/wake_unlock 2>/dev/null || :
 _WLNS="$((MAXSEC + 300))000000000"
 echo "amps_switchfinder $_WLNS" > /sys/power/wake_lock 2>/dev/null \
   || echo amps_switchfinder > /sys/power/wake_lock 2>/dev/null || :
-( i=0; lim=$(( (MAXSEC + 120) / 5 )); while [ $i -lt $lim ]; do sleep 5; kill -0 "$MYPID" 2>/dev/null || { echo amps_switchfinder > /sys/power/wake_unlock 2>/dev/null; exit 0; }; i=$((i+1)); done; echo amps_switchfinder > /sys/power/wake_unlock 2>/dev/null; kill -TERM "$MYPID" 2>/dev/null ) >/dev/null 2>&1 &
+( i=0; lim=$(( (MAXSEC + 300) / 5 )); while [ $i -lt $lim ]; do sleep 5; kill -0 "$MYPID" 2>/dev/null || { echo amps_switchfinder > /sys/power/wake_unlock 2>/dev/null; exit 0; }; i=$((i+1)); done; echo amps_switchfinder > /sys/power/wake_unlock 2>/dev/null; kill -TERM "$MYPID" 2>/dev/null ) >/dev/null 2>&1 &
 WATCHDOG=$!
 rm -f "$STOPF" "$ART" 2>/dev/null
 stop_check(){ [ -e "$STOPF" ] && { rm -f "$STOPF" 2>/dev/null; log ""; log "===== CANCELLED by user -- restoring native charging + ACC ====="; exit 130; }; return 0; }
 acc_hold_off(){ [ "${ACC_WAS:-0}" = 1 ] && [ -n "${ACC_BIN:-}" ] && acc_to "$ACC_BIN" -D stop >/dev/null 2>&1; return 0; }
-q_more(){ [ "${MODE:-quick}" = complete ] && return 0; [ -z "${BYPASS:-}${BYPASS_HELD:-}${CFG_LEVEL:-}" ]; }
+q_more(){ [ "${MODE:-quick}" = complete ] && return 0; [ -z "${BYPASS:-}${BYPASS_HELD:-}$(level_flat)" ]; }
 have_clean_winner(){
   { [ "${UNKNOWN:-0}" = 1 ] || [ "${WANT_UNPLUG:-0}" = 1 ]; } && return 1
-  [ -n "${CFG_LEVEL:-}" ] && return 0
+  [ -n "$(level_flat)" ] && return 0
   _hcw_ifs=$IFS; IFS='|'
   for _hw in ${BYPASS_HELD:-} ${CUT:-}; do
     [ -n "$_hw" ] || continue
@@ -1622,7 +1953,7 @@ inp_online(){ local pv; online_now && echo 1 || echo 0; }
 proof_available(){
   [ "$(read_st)" = Charging ] && return 0
   ex "$BATT/charge_type" && [ "$(ctype_charging "$(chg_type)")" = 1 ] && return 0
-  if [ -n "$CHGIN" ]; then pv="$(abs "$(rd_current "$CHGIN")")"; [ "$pv" -gt "${IDLE:-10000}" ] 2>/dev/null && return 0; fi
+  case "$(input_sample)" in flowing\ *) return 0;; esac
   [ "${VRISE:-0}" = 1 ] && return 0
   return 1; }
 [ -n "$VOLTF" ] && log "voltage sensor: $VOLTF"
@@ -1647,7 +1978,7 @@ online_now(){
   return 1
 }
 present_now(){
-  local d i pv seen
+  local d i pv seen _tc _tp
   seen=0
   for i in $PSY/*/present; do
     ex "$i" || continue
@@ -1657,12 +1988,41 @@ present_now(){
       usb|*usb*|ac|dc|mains|main-charger|mainchg|pc_port|wireless|smb*|*ucsi*|*chg*|*charger*|*glink*|*tcpm*|*tcpc*|*pd*|*source*|*wls*|*dcin*|*adapter*|*pogo*|*dock*) : ;;
       *) continue ;;
     esac
-    seen=1
+    # This manager's PRESENT is charger-chip existence; ONLINE carries attachment.
+    if [ "$d" = mtk-master-charger ]; then
+      pv="$(rd "$PSY/$d/online" | sed -n '1p')"
+      case "$pv" in 0|1) seen=1; continue;; esac
+    fi
     pv="$(rd "$i" | sed -n '1p' | tr -cd 0-9)"
-    [ "$pv" = 1 ] && return 0
+    # A Type-C partner decides attachment once ACC has seen one as a sink with the supply online
+    # (its .typec-ok marker): voltage_now latched 5018 unplugged on duchamp, and a partner the phone
+    # powers (OTG, power_role [source]) is no charger. Without the marker the 0V rule below stands.
+    if [ "$pv" = 1 ] && [ "$d" != wireless ] && [ -f "${TYPEC_OK:-/dev/.vr25/acc/.typec-ok}" ] && [ "$(rd "$PSY/$d/online" | sed -n '1p')" != 1 ]; then
+      _tc=
+      for _tp in "${TYPEC:-/sys/class/typec}"/port[0-9]*; do
+        case "${_tp##*/}" in *-*) continue;; esac
+        [ -e "$_tp" ] || continue
+        _tc=none
+        [ -e "$_tp-partner" ] || continue
+        case "$(rd "$_tp/power_role" | sed -n '1p')" in *"[source]"*) ;; *sink*) _tc=sink; break;; esac
+      done
+      case "$_tc" in sink) return 0;; none) seen=1; continue;; esac
+    fi
+    # PRESENT=1 beside no input and exactly 0V is the chip, not a cable (duchamp unplugged).
+    # An input cut keeps VBUS, so a cut phone still reads plugged.
+    if [ "$pv" = 1 ] && [ "$(rd "$PSY/$d/online" | sed -n '1p')" != 1 ] && [ "$(rd "$PSY/$d/voltage_now" | sed -n '1p')" = 0 ]; then
+      seen=1; continue
+    fi
+    case "$pv" in 1) return 0;; 0) seen=1;; esac
   done
   online_now && return 0
-  [ -n "${IDLE:-}" ] && [ -n "${CHGIN:-}" ] && { _pcv="$(abs "$(rd_current "$CHGIN")")"; [ "$_pcv" -gt "$IDLE" ] 2>/dev/null && return 0; }
+  case "$(input_sample)" in flowing\ *) return 0;; esac
+  # A stale status word cannot overrule explicit external-supply absence.
+  for i in $(online_f); do
+    pv="$(rd "$i" | sed -n '1p')"
+    case "$pv" in 0) seen=1;; esac
+  done
+  [ "$seen" = 0 ] || return 1
   case "$(read_st)" in Charging|charging|Full|full) return 0;; esac
   return 1
 }
@@ -1730,13 +2090,21 @@ if [ "$CAP" -ge 15 ] && [ "$CAP" -lt 30 ] 2>/dev/null; then
 fi
 [ "$GATE_TEMP_C" -ge 35 ] && [ "$GATE_TEMP_C" -lt "$MAXTEMP_C" ] && warn "battery ${GATE_TEMP_C}C is warm (under the ${MAXTEMP_C}C ceiling) -- cooler is better; any firmware thermal-throttle here is still classified THROTTLE (not a real switch) by the verify step. Continuing."
 log "==== LAYER 2 - stop ACC + reset to NATIVE charging (honest baseline) ===="
-ACC_WAS=0; ACC_BIN=; DJS_WAS=0; DJS_BIN=; ACCV=; ST_POL=; ST_UNIT=; ST_TRUST=; POLARITY=normal; POL_SRC=
+ACC_WAS=0; ACC_BIN=; DJS_WAS=0; DJS_BIN=; ACCV=; ST_POL=; ST_POL_SRC=; ST_UNIT=; ST_TRUST=; POLARITY=normal; POL_SRC=
 for c in /data/adb/vr25/acc/acca /dev/.vr25/acc/acca acca acc; do
   command -v "$c" >/dev/null 2>&1 || continue
   ACCV="$(acc_to "$c" --version 2>/dev/null | sed -n '1p')"; [ -n "$ACCV" ] || continue
-  ACC_WAS=1; ACC_BIN="$c"
+  ACC_BIN="$c"
+  # Installed is not the same as running. Preserve a deliberately stopped daemon.
+  acc_to "$c" -D >/dev/null 2>&1; _acc_running=$?
+  case "$_acc_running" in
+    0) ACC_WAS=1;;
+    9) ACC_WAS=0;;
+    *) log "  ! ACC running state unavailable; stopping before any control probes"; exit 1;;
+  esac
   _accst="$(acc_to "$c" --state 2>/dev/null)"
   ST_POL="$(printf '%s' "$_accst"  | grep -oE '"polarity":"[a-z]+"'        | sed 's/.*://; s/"//g')"
+  ST_POL_SRC="$(printf '%s' "$_accst" | grep -oE '"polaritySource":"[a-z]+"' | sed 's/.*://; s/"//g')"
   ST_UNIT="$(printf '%s' "$_accst" | grep -oE '"currentUnits":"[a-zA-Z]+"' | sed 's/.*://; s/"//g')"
   ST_TRUST="$(printf '%s' "$_accst"| grep -oE '"statusTrust":"[a-z]+"'     | sed 's/.*://; s/"//g')"
   acc_to "$c" -D stop >/dev/null 2>&1 || acc_to "$c" --daemon stop >/dev/null 2>&1
@@ -1773,9 +2141,11 @@ P1=no; plugged && P1=yes
 ST="$(rd $BATT/status | sed -n '1p' | pclean)"
 CUR_UNIT="$(node_unit "$CURF")"; CHGIN_UNIT="$(node_unit "$CHGIN")"
 UNIT=uA; THR=50000; IDLE=10000
+: > "$BK/input-baseline"
+INPUT_BASELINE=1 input_sample >/dev/null
 log "  sensor units: battery=$CUR_UNIT input=$CHGIN_UNIT; comparisons normalized to uA"
 [ "$CUR_UNIT" != unknown ] || warn "battery current unit is ambiguous; using BLIND verification. Set AMPS_CURRENT_UNIT=mA or uA only after checking this sensor's driver."
-[ -z "$CHGIN" ] || [ "$CHGIN_UNIT" != unknown ] || warn "input current unit is ambiguous; input-current evidence unavailable (AMPS_INPUT_UNIT=mA or uA can specify this sensor)."
+[ -z "$CHGIN" ] || [ "$CHGIN_UNIT" != unknown ] || warn "initial input sensor unit is ambiguous; live probes recheck eligible input sensors (AMPS_INPUT_UNIT=mA or uA can specify this sensor)."
 RAW=0; CUR_FROZEN=0
 _cc0="$(counter_value "$BATT/charge_counter")"
 if [ -n "$CURF" ]; then
@@ -1812,7 +2182,9 @@ fi
 EFFST="$ST"
 case "$EFFST" in ''|Unknown|unknown) EFFST="$AST";; esac
 CS="$(sgn "$RAW")"; _gt=0; [ "$ABSB" -gt "$THR" ] 2>/dev/null && _gt=1
-_lc="$(learn_chgdir "$EFFST" "$CS" "$_gt")"; CHGDIR="${_lc%% *}"; SIGN_CONF="${_lc##* }"; POL_SRC=live
+_lc="$(learn_chgdir "$EFFST" "$CS" "$_gt")"; CHGDIR="${_lc%% *}"; SIGN_CONF="${_lc##* }"; POL_SRC=bootstrap
+_status_sign=0
+case "$EFFST" in Charging|charging|Discharging|discharging|"Not charging"|"not charging") _status_sign=$_gt;; esac
 _cc1="$(counter_value "$BATT/charge_counter")"
 SIGN_MODE_DEP=0
 if [ -n "$_cc0" ] && [ -n "$_cc1" ] && present_now; then
@@ -1824,14 +2196,16 @@ if [ -n "$_cc0" ] && [ -n "$_cc1" ] && present_now; then
 fi
 POL_CONFLICT=0
 if [ -n "$ST_POL" ]; then
-  _sp="$(acca_sign "$ST_POL")"
+  _sp=
+  # Another status-derived guess is not independent polarity evidence.
+  [ "$ST_POL_SRC" != learned ] || _sp="$(acca_sign "$ST_POL")"
   if [ -n "$_sp" ] && [ "${SIGN_UNSTABLE:-0}" = 1 ] && [ "$(pol_conflict "$_sp" "$CHGDIR" "$_gt" "$SIGN_CONF")" = 1 ]; then
     POL_CONFLICT=1
     warn "polarity CONFLICT: acca --state says $ST_POL but live samples flip sign within the read window (chg-sign=$CHGDIR) -- the current sign is unreliable on this phone (oplus/MTK latch it per charge session), so a single-sample polarity can mis-read working switches as 'no effect' -> verifying BLIND (status/charge_type/voltage), which is sign-independent."
   elif [ -n "$_sp" ] && [ "$POL_SRC" = cc-physics ] && [ "$_sp" != "$CHGDIR" ]; then
     SIGN_MODE_DEP=1
     warn "sign is MODE-DEPENDENT on this phone: the coulomb-proven charge sign this session (chg-sign=$CHGDIR) contradicts ACC's learned polarity ($ST_POL). Dual-path PMICs flip the current sign with the charge contract (5V vs 9V). Verdicts below are valid for THIS session's mode; runtime ACC arbitrates by coulomb slope, so daily behavior stays correct."
-  elif [ -n "$_sp" ] && [ "$SIGN_CONF" != high ]; then
+  elif [ -n "$_sp" ] && [ "$SIGN_CONF" != high ] && [ "$_status_sign" = 0 ]; then
     CHGDIR="$_sp"; SIGN_CONF=high; POL_SRC="acca-state:$ST_POL"
   fi
 fi
@@ -1903,7 +2277,7 @@ if [ "$_bp" = 1 ] && [ "${_bcap:-0}" -lt 95 ] 2>/dev/null && [ "$BASE_STATE" != 
     log ""; log "  -- read-only candidate switches (paste back; even without a live baseline we can map them) --"
     for _cd in $DDIRS; do ex "$_cd" || continue
       for _cf in $( { if [ "$HAVE_TO" = 1 ]; then timeout "$TO" find -L "$_cd" -maxdepth 4 -type f 2>/dev/null; else find -L "$_cd" -maxdepth 4 -type f 2>/dev/null; fi; } | sed -n '1,200p' ); do
-        printf '%s' "$_cf" | grep -Eq "$DENY_RE" && continue
+        printf '%s' "$_cf" | grep -Eiq "$DENY_RE" && continue
         printf '%s' "$_cf" | grep -Eqi "$NAME_RE" || continue
         [ -w "$_cf" ] || continue
         _cv="$(rd "$_cf" | sed -n '1p' | pclean | cut -c1-24)"
@@ -2004,10 +2378,24 @@ gate(){
     done
   fi
   if ! plugged; then
-    log "  ! charger OFFLINE -- waiting up to 30s for re-plug..."
-    gi=0; while [ "$gi" -lt 30 ]; do sleep 2; gi=$((gi+2)); plugged && break; done
+    gw=30; _ldp="${LASTW_P:-}"
+    if [ -n "$_ldp" ]; then
+      log "  ! the charger went offline right after testing $LASTW_L"
+      log "  >>> PUT THE CHARGER BACK: lift the phone off the wireless pad and set it down again, or unplug and replug the cable (waiting up to 60s)..."
+      gw=60
+    else
+      log "  ! charger OFFLINE -- waiting up to 30s for re-plug..."
+    fi
+    LASTW_P=
+    gi=0; while [ "$gi" -lt "$gw" ]; do sleep 2; gi=$((gi+2)); plugged && break; done
     plugged || { warn "charger unplugged mid-run -- remaining live tests skipped"; SKIPALL=1; return 1; }
+    if [ -n "$_ldp" ]; then
+      printf '%s\n' "$_ldp" >> "$BK/dead" 2>/dev/null
+      LINKDROP="${LINKDROP:+$LINKDROP }$_ldp"
+      log "  -> $LASTW_L drops the charger link (a wireless pad stops), so it is not usable and is not tested again"
+    fi
   fi
+  LASTW_P=
   if ! reset_native_verify; then
     GATE_HARDFAILS=$(( ${GATE_HARDFAILS:-0} + 1 ))
     log "  [gate] native charging did not return after a full reset (a prior switch hard-latched, #$GATE_HARDFAILS)"
@@ -2101,8 +2489,7 @@ hold_probe(){
     [ "$_em" -le 1 ] && { SAMP_LAST=0; SAMP_N="$_em"; }
   fi; }
 st_notchg(){ local v; case "$1" in Discharging|discharging|"Not charging"|"not charging"|NotCharging|notcharging) return 0;; *) return 1;; esac; }
-chgin_low(){ [ -n "$CHGIN" ] || return 1
-  v="$(rd_current "$CHGIN")" || return 1; v="${v#-}"; [ "$v" -le "$IDLE" ] 2>/dev/null; }
+chgin_low(){ [ "$(input_sample)" = low ]; }
 
 reg_add(){ _rga="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"; case "$_rga" in cut-*) _rga=cut;; esac
   printf '%s\t%s\t%s\t%s\n' "$_rga" "${2:--}" "${3:--}" "${4:--}" >> "$REG" 2>/dev/null; }
@@ -2199,6 +2586,11 @@ resume_check(){
 test_switch(){
   lbl="$1"; p="$2"; onv="$3"; offv="$4"
   [ "$ACTIVE" = 1 ] || return
+  # A single-node probe needs two distinct states; no-op writes prove nothing.
+  if [ -z "$onv" ] || [ -z "$offv" ] || [ "$onv" = "$offv" ]; then
+    log "  [no-transition] $lbl (empty or equal ON/OFF values; not probed)"
+    return
+  fi
   over && { log "  [deadline] $lbl"; return; }
   ex "$p" || return
   kernel_owned_probe "$p" && { log "  [kernel-owned] $lbl (firmware control; not probed or replayed)"; return; }
@@ -2216,6 +2608,7 @@ test_switch(){
   snap_add "$p"
   printf '%s|%s\n' "$p" "$offv" >> "$BK/tested"
   _obs_bc="$(med_cur)"; _obs_bv="$(vmv)"
+  LASTW_P="$p"; LASTW_L="$lbl"; LIVE_N=$(( ${LIVE_N:-0} + 1 ))
   wr "$p" "$offv" || { bl_has "$p" || { log "  [write-fail] $lbl"; printf '%s\n' "$p" >> "$BK/dead" 2>/dev/null; }; return; }
   case "$offv" in
     ''|*[!0-9]*) :;;
@@ -2308,7 +2701,8 @@ test_switch(){
         wr "$p" "$offv"; sleep "$POLL"
         if [ "$BLINDV" = 1 ]; then hold_probe; k0="$(classify_held)"
         else _kon=0; _kdr=0; for _ki in 1 2 3; do online_now && _kon=$((_kon+1)); _kc="$(med_cur)"; { [ "$(sgn "$_kc")" != "$CHGDIR" ] && [ "$(abs "$_kc")" -gt "$IDLE" ] 2>/dev/null; } && _kdr=$((_kdr+1)); sleep 1; done
-          if [ "$_kon" -lt 2 ]; then k0=CUT-input; elif [ "$_kdr" -ge 2 ]; then k0=DRAIN; else k0=BYPASS; fi; fi
+          if [ "$_kon" -lt 2 ]; then k0=CUT-input; elif [ "$_kdr" -ge 2 ]; then k0=DRAIN
+          elif [ "$(is_idle "$_kc")" = 1 ] && input_flowing; then k0=BYPASS; else k0=CUT; fi; fi
         STAB=daemon-held
         log "  $lbl -> off=$offv first=$C1 re-arms fast but DAEMON-HELD [$k0]: held FLAT (no net charge +$(( di*5 ))s) when re-applied each poll -- usable, the daemon holds it"
         route_stab "$k0" "$lbl" "$p" "$onv" "$offv" "$STAB"
@@ -2380,13 +2774,16 @@ test_level(){
     if [ "$(native_verdict "$SAMP_LAST" "$SAMP_N" "$_lvl_blind" "$_lvl_rearm")" = verified ]; then
       log "    engage stop=${pstop}% at SOC ${CAP}% -> last=$CL ENFORCED + held +$(( _li*6 ))s [native limit VERIFIED]"
       LEVELOK="$LEVELOK|$lbl"; WORKING="${WORKING:-$stop (LEVEL)}"; lvl_enf=1
+      if [ "$_lvl_blind" = 0 ] && [ "${WEAK_CHARGER:-0}" != 1 ] && ! grep -q '^prioritizeBattIdleMode=no' /data/adb/vr25/acc-data/config.txt 2>/dev/null && [ "$(drain_votes)" -ge 2 ] 2>/dev/null; then
+        LVL_DRAIN="$LVL_DRAIN|$lbl"; log "    native limit holds by DRAINING the battery while plugged (last=$CL): a verified cut or bypass is preferred over it"
+      fi
       reg_add native-level "$stop $resume pcap" holds-alone "$lbl"
       [ -n "$CFG_LEVEL" ] || CFG_LEVEL="$stop $resume pcap"
       [ -z "$TEACH_P" ] && { TEACH_P="$stop"; TEACH_ON="$resume"; TEACH_OFF="$pstop"; }
       ADDLINES="$ADDLINES
     $stop $resume pcap (native level limit; ON/resume value=$resume to re-arm)"
       if [ "$ENGDUMPED" = 0 ] && [ -s "$SCHG" ]; then
-        state_dump "$SHELD"; ENGDUMPED=1
+        state_dump "$SHELD" held; ENGDUMPED=1
         OBS_ENGAGE="$(diff_pairs "$SCHG" "$SHELD" | wc -l | tr -d ' ')"
         log "    observe: $OBS_ENGAGE node value(s) changed while firmware held charging off"
         diff_pairs "$SCHG" "$SHELD" | sed -n '1,10p' | pclean2 | while read -r l; do log "      ~ $l"; done
@@ -2657,7 +3054,8 @@ if [ "$ACTIVE" = 1 ] && [ "${UNKNOWN:-0}" != 1 ]; then
       hold_probe; ghit=0
       if [ "$SAMP_LAST" = 0 ] && [ "$SAMP_N" -lt 3 ]; then
         k="$(classify_held)"; log "  mtk[current_cmd '0 1' + en_power_path] -> last=$CL HELD-15s [$k]"
-        route_hit "$k" "mtk-current_cmd" "/proc/mtk_battery_cmd/current_cmd 0::0 0::1 /proc/mtk_battery_cmd/en_power_path 1 0 ($k; verify long-term, current_cmd often re-asserts)" && ghit=1
+        if [ "$BLINDV" = 1 ]; then log "  mtk[current_cmd] not offered: no current reading to prove it holds"
+        else route_hit "$k" "mtk-current_cmd" "/proc/mtk_battery_cmd/current_cmd 0::0 0::1 ($k; verify long-term, current_cmd often re-asserts)" && ghit=1; fi
       elif [ "$SAMP_FIRST" = 0 ] && [ "$SAMP_LAST" = 1 ]; then
         REASSERT="$REASSERT|mtk-current_cmd"; log "  mtk[current_cmd '0 1'] -> DROPPED-THEN-RESUMED [no-hold: WOULD OVERCHARGE - do NOT use; prefer input_suspend]"
       else
@@ -2686,6 +3084,7 @@ if [ "$ACTIVE" = 1 ] && [ "${UNKNOWN:-0}" != 1 ]; then
         esac
         printf '%s\t%s\n' "$f" "$_gv" >> "$BK/grp.tsv"
       done
+      LASTW_P=pixel-group; LASTW_L=pixel-group
       for f in $GP; do wr "$f" 0; done
       hold_probe; ghit=0
       if [ "$SAMP_LAST" = 0 ] && [ "$SAMP_N" -lt 3 ]; then
@@ -2701,7 +3100,7 @@ if [ "$ACTIVE" = 1 ] && [ "${UNKNOWN:-0}" != 1 ]; then
       [ "$ghit" = 1 ] && resume_check "pixel-group($gn paths)" || sleep 1
     fi
   fi
-  cz=0
+  cz=0; _lz=${LIVE_N:-0}
   for d in $PSY/*; do
     [ "$cz" -ge "$MAX_CURR" ] && break
     dn="${d##*/}"
@@ -2716,7 +3115,7 @@ if [ "$ACTIVE" = 1 ] && [ "${UNKNOWN:-0}" != 1 ]; then
       cz=$((cz+1))
     done
   done
-  log "  -> tested $cz battery-FCC current cut(s) (input-side current limits skipped: 0 can mean 'unlimited' on some kernels)"
+  log "  -> tested $(( ${LIVE_N:-0} - _lz )) of $cz battery-FCC current cut(s) (input-side current limits skipped: 0 can mean 'unlimited' on some kernels)"
   if ex "$PSY/battery/charge_control_limit" && ex "$PSY/battery/charge_control_limit_max" && ! over; then
     cclnow="$(read1 "$PSY/battery/charge_control_limit")"; cclmax="$(read1 "$PSY/battery/charge_control_limit_max")"
     case "$cclmax" in ''|*[!0-9]*) :;; *) if [ "$cclmax" -gt 0 ] 2>/dev/null && [ "$cclmax" != "$cclnow" ]; then
@@ -2731,7 +3130,7 @@ if [ "$ACTIVE" = 1 ] && [ "${MODE:-quick}" = complete ] && [ "${UNKNOWN:-0}" != 
   if [ -n "$_chsw" ]; then
     log ""; stop_check; acc_hold_off
     log "==== LAYER 4c - ACC's own auto-detected switches (complete: test every one ACC knows) ===="
-    _ac=0
+    _ac=0; _la=${LIVE_N:-0}
     while IFS= read -r _cl; do
       over && { log "  [deadline] stop ACC-list tests"; break; }
       [ "$_ac" -ge "$MAX_NEW" ] && { log "  [cap] reached"; break; }
@@ -2749,14 +3148,14 @@ if [ "$ACTIVE" = 1 ] && [ "${MODE:-quick}" = complete ] && [ "${UNKNOWN:-0}" != 
           _gi=$(( _gi + 3 ))
         done
         if [ "$_gok" = 1 ] && gate; then
+          LASTW_P=acc-group; LASTW_L=acc-group; LIVE_N=$(( ${LIVE_N:-0} + 1 ))
           _gn=0
           _gi=1
           while [ "$_gi" -le "$#" ]; do
             eval "_gnode=\${$_gi}"; _gj=$(( _gi + 1 )); _gk=$(( _gi + 2 ))
             eval "_gon=\${$_gj}"; eval "_gof=\${$_gk}"
             case "$_gnode" in /*) :;; *) _gnode="$PSY/$_gnode";; esac
-            snap_add "$_gnode"; printf '%s	%s
-' "$_gnode" "$(rd "$_gnode" | sed -n '1p')" >> "$BK/acc_grp.tsv"
+            snap_add "$_gnode"; printf '%s\t%s\n' "$_gnode" "$(rd "$_gnode" | sed -n '1p')" >> "$BK/acc_grp.tsv"
             _gl="$_gl$_gnode $_gon $_gof "
             wr "$_gnode" "$_gof"; _gn=$(( _gn + 1 ))
             _gi=$(( _gi + 3 ))
@@ -2789,7 +3188,7 @@ if [ "$ACTIVE" = 1 ] && [ "${MODE:-quick}" = complete ] && [ "${UNKNOWN:-0}" != 
       test_switch "[ACC] $_cp=$_cof" "$_cp" "$_con" "$_cof"
       _ac=$((_ac+1))
     done < "$_chsw"
-    log "  -> tested $_ac switch(es) from ACC's own detected list (not already covered above)"
+    log "  -> tested $(( ${LIVE_N:-0} - _la )) of $_ac switch(es) from ACC's own detected list (not already covered above)"
   fi
 fi
 
@@ -2846,7 +3245,7 @@ SAFE_RE='charging_enabled|battery_charging_enabled|charge_enabled|charging_enabl
 n_disc=0
 for d in $DDIRS_ALL; do lyr_skip 6 && break; ex "$d" || continue
   for f in $( { if [ "$HAVE_TO" = 1 ]; then timeout "$TO" find -L "$d" -maxdepth 2 -type f 2>/dev/null; else find -L "$d" -maxdepth 2 -type f 2>/dev/null; fi; } | awk '!seen[$0]++' | sed -n '1,400p' ); do
-    printf '%s' "$f" | grep -Eq "$DENY_RE" && continue
+    printf '%s' "$f" | grep -Eiq "$DENY_RE" && continue
     printf '%s' "$f" | grep -Eqi "$NAME_RE" || continue
     grep -qF "$f|" "$DISC" 2>/dev/null && continue
     [ "$n_disc" -ge "$DISC_CAP" ] && break
@@ -2868,7 +3267,7 @@ if [ "$ACTIVE" = 1 ] && [ -s "$DISC" ]; then
   log ""
   log "  -- LAYER 6b - test NEW *trusted-named* switches ACC's list missed (unknown names are reported, not written) --"
   SUPER_RUN=0; { [ "${UNKNOWN:-0}" = 1 ] || [ "${MODE:-quick}" = complete ] || [ -z "$BYPASS$CUT$DRAIN$(level_enf)$BYPASS_HELD" ]; } && SUPER_RUN=1
-  [ "$SUPER_RUN" = 1 ] && [ "${UNKNOWN:-0}" != 1 ] && log "  (SUPER fallback ON: the DB found no switch yet -- discovering + testing unknown candidates by shape)"
+  [ "$SUPER_RUN" = 1 ] && [ "${UNKNOWN:-0}" != 1 ] && log "  (SUPER fallback ON: the DB found no switch yet -- testing charge-control candidates that passed the safety filters)"
   while IFS='|' read -r path w; do
     over && { log "  [deadline] stop new tests"; break; }
     [ "$SKIPALL" = 1 ] && break
@@ -2892,7 +3291,7 @@ if [ "$ACTIVE" = 1 ] && [ -s "$DISC" ]; then
       test_switch "[SUPER] $path=$off" "$path" "$cur" "$off"
       [ "$BYPASS$CUT$DRAIN" != "$bH" ] && SUPERHITS="$SUPERHITS|$path on=$cur off=$off"
       tested_new=$((tested_new+1))
-    elif printf '%s' "$bn" | grep -Eqi 'charg|chg|suspend|enable|disable|bypass|slate|mmi|protect|night' && ! printf '%s' "$path" | grep -Eiq "$DANGER_RE" && ! printf '%s' "$bn" | grep -Eq "$EFFECT_RE"; then
+    elif printf '%s' "$bn" | grep -Eqi 'charg|chg|suspend|enable|disable|bypass|slate|mmi|protect|night' && ! printf '%s' "$path" | grep -Eiq "$DANGER_RE" && ! printf '%s' "$bn" | grep -Eiq "$EFFECT_RE"; then
       flag_observe "$path" "=$cur RW switch-like, name not in trusted set -> NOT written"
     fi
   done < "$DISC"
@@ -2953,41 +3352,11 @@ fi
 
 log ""
 EARLY_DONE=0
-if have_clean_winner; then EARLY_DONE=1; log ""; log "==== EARLY-EXIT (7.1.7): a clean non-latching switch is already verified -- skipping obscure-node discovery (L6g/6c/6d/6e). All known switches + native limits were tested. Re-run with --unplug (Highest accuracy) or --unknown for the exhaustive sweep. ===="; fi
-log "==== LAYER 6g - name-agnostic shape discovery (Deep: deny-clean bool switches the name-DB missed) ===="
-if [ "$ACTIVE" = 1 ] && [ "${MODE:-quick}" = complete ] && [ "${EARLY_DONE:-0}" = 0 ]; then
-  _sh_n=0; _shexam=0; SHAPE_SCAN_CAP=250
-  for _shd in $DDIRS_ALL; do
-    lyr_skip 6g && break
-    ex "$_shd" || continue
-    over && break; [ "$SKIPALL" = 1 ] && break
-    [ "$_sh_n" -ge "$MAX_NEW" ] && break
-    [ "$_shexam" -ge "$SHAPE_SCAN_CAP" ] && break
-    for _shf in $( { if [ "$HAVE_TO" = 1 ]; then timeout "$TO" find -L "$_shd" -maxdepth 2 -type f 2>/dev/null; else find -L "$_shd" -maxdepth 2 -type f 2>/dev/null; fi; } | awk '!seen[$0]++' | sed -n '1,300p' ); do
-      over && break
-      [ "$_sh_n" -ge "$MAX_NEW" ] && break
-      [ "$_shexam" -ge "$SHAPE_SCAN_CAP" ] && { log "  [scan-cap] examined ${_shexam} candidate node(s) -- stopping name-agnostic scan (raise cap if a phone needs more)"; break 2; }
-      [ -w "$_shf" ] || continue
-      printf '%s' "${_shf##*/}" | grep -Eqi "$NAME_RE" && continue
-      grep -qxF "$_shf" "$SNLIST" 2>/dev/null && continue
-      grep -qF "$_shf|" "$DISC" 2>/dev/null && continue
-      shape_safe "$_shf" || continue
-      _shexam=$((_shexam+1))
-      _shv="$(rd1 "$_shf" | sed -n '1p')"
-      bool_like "$_shv" || continue
-      _shoff="$(flip_val "$_shv")"; [ -n "$_shoff" ] || continue
-      grep -qxF "$_shf|$_shoff" "$BK/tested" 2>/dev/null && continue
-      bH="$BYPASS$CUT$DRAIN"
-      test_switch "[SHAPE] $_shf=$_shoff" "$_shf" "$_shv" "$_shoff"
-      [ "$BYPASS$CUT$DRAIN" != "$bH" ] && SUPERHITS="$SUPERHITS|$_shf on=$_shv off=$_shoff (name-agnostic shape)"
-      _sh_n=$((_sh_n+1))
-    done
-  done
-  log "  -> shape-tested $_sh_n deny-clean bool node(s) the name-DB did not recognize (examined ${_shexam})"
-else
-  log "  (Deep mode only)"
-fi
-
+if have_clean_winner; then EARLY_DONE=1; log ""; log "==== EARLY-EXIT (7.1.7): a clean non-latching switch is already verified -- skipping obscure-node discovery (L6c/6d/6e). All known switches + native limits were tested. Re-run with --unplug (Highest accuracy) or --unknown for the exhaustive sweep. ===="; fi
+# A boolean value is not evidence of a charging ABI (calibration and debug
+# selectors can also read 0/1). Unknown names remain read-only observations.
+log "==== LAYER 6g - unnamed controls (observe only) ===="
+log "  Value-only probing disabled: writable 0/1 does not establish charge-control semantics."
 log ""
 log "==== LAYER 6c - probe GENERATED candidates (learned by WATCHING the firmware) ===="
 true > "$GENC"
@@ -3008,7 +3377,7 @@ if [ "$ACTIVE" = 1 ] && q_more && [ -s "$GENC" ] && [ "${EARLY_DONE:-0}" = 0 ]; 
     [ "$von" = "$voff" ] && continue
     if ! safe_to_write "$path"; then
       if [ "${SUPER:-1}" = 1 ] && super_safe "$path"; then :; else
-        printf '%s' "$path" | grep -Eiq "$DANGER_RE" || printf '%s' "${path##*/}" | grep -Eq "$EFFECT_RE" || flag_observe "$path" "(firmware-moved, name not in trusted set -> NOT written)"
+        printf '%s' "$path" | grep -Eiq "$DANGER_RE" || printf '%s' "${path##*/}" | grep -Eiq "$EFFECT_RE" || flag_observe "$path" "(firmware-moved, name not in trusted set -> NOT written)"
         continue
       fi
     fi
@@ -3115,7 +3484,9 @@ if [ "$ACTIVE" = 1 ] && [ "${EARLY_DONE:-0}" = 0 ] && [ -z "$TEACH_P" ] && [ "${
 fi
 log ""
 log "==== LAYER 6e - FIRMWARE TEACHING (induce a known cut, learn every co-moving node, test+verify each as its own switch) ===="
-if [ "$ACTIVE" = 1 ] && [ "${EARLY_DONE:-0}" = 0 ] && q_more && [ "$SKIPALL" = 0 ] && [ -n "$TEACH_P" ] && ex "$TEACH_P" && ! over && gate; then
+_l6e_budget=60; [ "${MODE:-quick}" = complete ] && _l6e_budget=150
+[ -n "$TEACH_P" ] && ! over && over_by "$(( 2 * ${SD_SECS:-0} + _l6e_budget + 60 ))" && log "  (skipped: two node snapshots take ~$(( 2 * ${SD_SECS:-0} ))s here, too little scan time is left to teach and still report)"
+if [ "$ACTIVE" = 1 ] && [ "${EARLY_DONE:-0}" = 0 ] && q_more && [ "$SKIPALL" = 0 ] && [ -n "$TEACH_P" ] && ex "$TEACH_P" && ! over_by "$(( 2 * ${SD_SECS:-0} + _l6e_budget + 60 ))" && gate; then
   log "  teacher = $TEACH_P (on=$TEACH_ON off=$TEACH_OFF) -- inducing a real charge-stop, then watching every node the firmware moves."
   state_dump "$BK/teach_chg.tsv"
   snap_add "$TEACH_P"; wr "$TEACH_P" "$TEACH_OFF"
@@ -3124,7 +3495,7 @@ if [ "$ACTIVE" = 1 ] && [ "${EARLY_DONE:-0}" = 0 ] && q_more && [ "$SKIPALL" = 0
     log "  (teacher did not stop charging this attempt -- skipping teach; the diff layers above still apply)"
     wr "$TEACH_P" "$TEACH_ON"
   else
-    state_dump "$SHELD2"
+    state_dump "$SHELD2" held
     wr "$TEACH_P" "$TEACH_ON"; sleep "$SETTLE"
     tr=0; while [ "$tr" -lt 8 ] && [ "$(chg_now)" = 0 ]; do sleep 2; tr=$((tr+2)); [ "$tr" = 4 ] && defaults_native; done
     diff_pairs "$BK/teach_chg.tsv" "$SHELD2" > "$TEACHC"
@@ -3144,12 +3515,12 @@ if [ "$ACTIVE" = 1 ] && [ "${EARLY_DONE:-0}" = 0 ] && q_more && [ "$SKIPALL" = 0
         printf '%s\t%s\t%s\t%s\n' "$(rel_score "$tp")" "$tp" "$tcharg" "$theld" >> "$BK/teach_rank.tsv"
         log "    [F5c] $tp -> queued for daemon-test (firmware moved it + gate clean)"
       else
-        printf '%s' "$tp" | grep -Eiq "$DANGER_RE" || printf '%s' "${tp##*/}" | grep -Eq "$EFFECT_RE" || flag_observe "$tp" "(firmware-taught, name not in trusted set -> NOT written)"
+        printf '%s' "$tp" | grep -Eiq "$DANGER_RE" || printf '%s' "${tp##*/}" | grep -Eiq "$EFFECT_RE" || flag_observe "$tp" "(firmware-taught, name not in trusted set -> NOT written)"
       fi
     done < "$TEACHC"
     sort -t'	' -k1,1nr "$BK/teach_rank.tsv" > "$BK/teach_sorted.tsv" 2>/dev/null
     true > "$BK/teach_combo.tsv"; TEACHED=0; TBUILT=0
-    _l6e_t0=$(date +%s 2>/dev/null); _l6e_budget=60; [ "${MODE:-quick}" = complete ] && _l6e_budget=150
+    _l6e_t0=$(date +%s 2>/dev/null)
     while IFS='	' read -r rs tp tcharg theld; do
       over && { log "  [deadline] stop teaching tests"; break; }
       [ "$SKIPALL" = 1 ] && break
@@ -3249,22 +3620,25 @@ if [ "$ACTIVE" = 0 ]; then
     level_writable | while read -r l; do log "     - $l"; done
     log "  -> ACC can almost certainly cap charging on this phone. Re-run plugged in (40-80%) to confirm enforcement."
   fi
-elif [ -n "$LEVELOK" ] && [ -n "$(level_enf)" ]; then
+elif [ -n "$(level_flat)" ]; then
   log "YES (BEST): native firmware level-limit works, enforcement confirmed -- the most reliable cap (firmware can't overshoot); ACC drives it and the battery holds flat."
-  level_enf | while read -r l; do log "     - $l"; done
+  level_flat | while read -r l; do log "     - $l"; done
 elif [ -n "${BYPASS_HELD:-}" ]; then
-  log "YES (BEST bypass): verified-held TRUE BYPASS -- battery idle while the charger powers the phone, and it held through the long re-arm/leak test (no creep, no fake-idle). Gentlest on the battery with cut-grade reliability, so it is preferred over a hard cut here."
+  log "YES (BEST bypass): verified-held TRUE BYPASS -- battery idle while the charger powers the phone, and it held through the long re-arm/leak test (no creep, no fake-idle). Gentlest on the battery with cut-grade reliability, so it is preferred over an unclassified charge stop here."
   printf '%s\n' "$BYPASS_HELD" | tr '|' '\n' | sed '/^$/d' | while read -r l; do log "     - $l"; done
 elif [ -n "$BYPASS" ]; then
-  log "YES: TRUE BYPASS -- battery idle, charger powers the phone (gentlest on the battery), sustained ~15s. NOT leak-verified this run: charge-pump phones can fake idle while still feeding, so re-run the long test to promote it to verified-held. A hard cut, if one is listed below, is the more conservative choice."
+  log "YES: TRUE BYPASS -- battery idle, charger powers the phone (gentlest on the battery), sustained ~15s. NOT leak-verified this run: charge-pump phones can fake idle while still feeding, so re-run the long test to promote it to verified-held. Prefer a leak-verified charge stop when one is listed below."
   printf '%s\n' "$BYPASS" | tr '|' '\n' | sed '/^$/d' | while read -r l; do log "     - $l"; done
 elif [ -n "$CUT" ]; then
   if [ "$BLINDV" = 1 ]; then
     log "YES (blind-verified): charging STOPS when the switch engages -- confirmed by charging-state + charge_type + voltage, then resumes on re-enable. (current_now is frozen on this ROM, so it was not used.)"
   else
-    log "YES (most reliable): ACC holds your limit by CUTTING charge -- a hard cut can never overcharge (verified sustained ~15s; resumes on replug)."
+    log "YES: CUT candidate stopped charging during the initial hold. Finalist hold and resume verification below determines whether to recommend it."
   fi
   printf '%s\n' "$CUT" | tr '|' '\n' | sed '/^$/d' | while read -r l; do log "     - $l"; done
+elif [ -n "$(level_enf)" ]; then
+  log "PARTIAL: the native firmware level-limit is enforced, but it holds by DRAINING the battery while plugged, so the level slowly falls and recharges."
+  level_enf | while read -r l; do log "     - $l"; done
 elif [ -n "$DRAIN" ]; then
   log "PARTIAL: only switches that DISCHARGE while plugged hold. Usable but battery drains slowly when capped."
   printf '%s\n' "$DRAIN" | tr '|' '\n' | sed '/^$/d' | while read -r l; do log "     - $l"; done
@@ -3281,13 +3655,13 @@ fi
 log ""
 log "---- Can the phone run on the cable WITHOUT charging the battery? ----"
 if [ -n "$BYPASS" ]; then
-  log "  YES (lowest wear): TRUE BYPASS -- charger powers the phone directly, battery stays IDLE (no charge, no discharge). Gentlest on the battery, though a hard CUT is the more reliable cap (see RECOMMENDED)."
-elif [ -n "$LEVELOK" ] && [ -n "$(level_enf)" ]; then
-  log "  YES (native limit): at/above the set limit the firmware holds the battery flat and the phone keeps running on the charger."
+  log "  YES (lowest wear): TRUE BYPASS -- charger powers the phone directly, battery stays IDLE (no charge, no discharge). Gentlest on the battery, though a leak-verified charge stop is the more reliable cap (see RECOMMENDED)."
+elif [ -n "$(level_flat)" ]; then
+  log "  NATIVE LIMIT: the firmware stopped charging at the limit; charger-powered battery idle was not separately established."
 elif [ -n "$CUT" ]; then
-  log "  YES (charge-cut): charging stops but the phone keeps running on the charger; battery stays ~flat (only tiny self-discharge)."
-elif [ -n "$DRAIN" ]; then
-  log "  PARTIAL: the phone runs while plugged, but the battery slowly DISCHARGES (input is cut -- not a true bypass). Works as a cap, more wear than bypass."
+  log "  UNCONFIRMED: charging stopped, but charger-powered battery idle was not established. CUT is a charge-stop category, not proof of input-power removal."
+elif [ -n "$DRAIN$(level_enf)" ]; then
+  log "  DRAIN: the battery discharges while plugged. This does not establish whether charger input is absent or insufficient."
 elif [ "$ACTIVE" = 0 ]; then
   log "  UNKNOWN: charge tests were skipped (plug in at 40-80% and re-run to find out)."
 else
@@ -3346,7 +3720,9 @@ pick_usable(){ local l puf; puf="$BK/pickusable"; printf '%s\n' "$1" | tr '|' '\
     [ -n "$pu_pick" ] && break
   done
   printf '%s' "$pu_pick"; }
-cfg_lookup(){ clp="$(label_path "$1")"; [ -n "$clp" ] || return
+cfg_lookup(){ _clr="$(awk -F'\t' -v l="$1" '$4==l && $2!="-" && $2!="" {print $2; exit}' "$REG" 2>/dev/null)"
+  [ -z "$_clr" ] || { printf '%s' "$_clr"; return; }
+  clp="$(label_path "$1")"; [ -n "$clp" ] || return
   _clr="$(printf '%s\n' "$ADDLINES" | sed 's/^[ 	]*//' | grep -F "$clp " | sed -n '1p' | sed 's/ (.*$//')"
   [ -n "$_clr" ] || { _clb="${clp##* }"; _clb="${_clb##*/}"; [ -n "$_clb" ] && _clr="$(printf '%s\n' "$ADDLINES" | sed 's/^[ 	]*//' | grep -E "/${_clb}( |$)" | sed -n '1p' | sed 's/ (.*$//')"; }
   printf '%s' "$_clr"; }
@@ -3411,12 +3787,13 @@ compute_reco(){
 RECO=none; RECO_LATCH=0; RECO_LBL=; RECO_CLS=
 rb="$(pick_usable "$BYPASS")"; rc="$(pick_usable "$CUT")"; rdr="$(pick_usable "$DRAIN")"; rt="$(pick_usable "$THROTTLE")"
 rbh="$(pick_usable "${BYPASS_HELD:-}")"
-_reco="$(reco_pick "$le_enf" "$rbh" "$rc" "$rb" "$rdr" "" "$rt")"
+_reco="$(reco_pick "$(lvl_pick "$le_enf" "$rbh$rc$rb")" "$rbh" "$rc" "$rb" "$rdr" "" "$rt")"
 if [ -n "$_reco" ]; then
   RECO_LBL="$(_lblof "$_reco")"
   RECO_CLS="$(_clsof "$_reco")"
   case "$RECO_CLS" in
-    native-level) [ "${LVL_BY_ACC:-0}" = 1 ] && RECO="$RECO_LBL (native level limit, confirmed in use by ACC)" || RECO="$RECO_LBL (native level limit)";;
+    native-level) [ "${LVL_BY_ACC:-0}" = 1 ] && RECO="$RECO_LBL (native level limit, confirmed in use by ACC)" || RECO="$RECO_LBL (native level limit)"
+                  [ -n "$(lvl_pick "$RECO_LBL" x)" ] || RECO="$RECO_LBL (native level limit, discharges while plugged)";;
     cut)          RECO="$RECO_LBL (CUT)";;
     bypass)       RECO="$RECO_LBL (BYPASS)";;
     drain)        RECO="$RECO_LBL (CUT, discharges while plugged)";;
@@ -3501,7 +3878,7 @@ log "    input-cut/drain: $([ -n "$DRAIN" ] && echo "YES ($(pick1 "$DRAIN")) -- 
 log "    throttle-only  : $([ -n "$THROTTLE" ] && echo "yes (reduce, not stop)" || echo no)"
 rj="$(printf '%s' "$REASSERT" | sed 's/^|//' | tr '|' ',')"
 sj="$(printf '%s' "$STUCKS" | sed 's/^|//' | tr '|' ',')"
-log "    fake (flicker) : $([ -n "$REASSERT" ] && echo "REJECTED: $rj" || echo "none seen")"
+log "    rejected controls: $([ -n "$REASSERT" ] && echo "REJECTED: $rj" || echo "none seen")"
 log "    firmware-taught: $({ [ -n "$LEARNED" ] || [ -n "$BUILT" ] || [ -n "$GENHITS" ]; } && echo "YES -- ${TBUILT} verified-alone from a learned set of ${NLEARN} node(s) (induced+watched); +$OBS_UNPLUG unplug/$OBS_ENGAGE engage diffs" || echo "none this run")"
 log "  resume behavior  : $([ -n "$STUCKS" ] && echo "LATCHING switch(es): $sj -- need re-arm strategy" || echo "every working switch resumed cleanly")"
 
@@ -3524,8 +3901,8 @@ fi
 log ""
 log "==== ACC CROSS-CHECK (tester findings vs ACC's own history) ===="
 if [ -n "$ACCV" ]; then
-  rbn="${RECO_LBL##*/}"; rbn="${rbn%% *}"; rbn="${rbn%%=*}"
-  if [ -n "$rbn" ] && case " $ACC_IDLE $ACC_DRAIN " in *"$rbn"*) true;; *) false;; esac; then
+  rbn="${RECO_LBL%% *}"; rbn="${rbn%%=*}"; rbn="${rbn#$PSY/}"
+  if [ -n "$rbn" ] && case " $ACC_IDLE $ACC_DRAIN " in *" $rbn "*|*" $PSY/$rbn "*) true;; *) false;; esac; then
     log "  DOUBLE-CONFIRMED: ACC's own working-switches log already lists '$rbn' as working -> highest confidence."
   elif [ -n "$ACC_IDLE$ACC_DRAIN" ]; then
     log "  ACC previously found working: idle=[${ACC_IDLE:-none}] drain=[${ACC_DRAIN:-none}]"
@@ -3598,7 +3975,8 @@ log "SENSOR=${CURF:-none}"
 log "UNITS=$UNIT SIGN=$CHGDIR CONF=$SIGN_CONF SRC=$POL_SRC MODE_DEP=${SIGN_MODE_DEP:-0} BASE=$RAW"
 log "SYSFS_STATUS=$ST ANDROID_STATUS=${AST:-na}"
 log "BATT_TEMP=$(batt_temp) (0.1C units)  CAPACITY=${CAP}% (end $(rd $BATT/capacity | sed -n '1p' | pclean)%)"
-log "IDLE_MODE=$([ -n "$BYPASS" ] && echo yes || echo no)   (bypass / battery-idle charging support)"
+log "IDLE_MODE=$([ -n "$BYPASS" ] && echo yes || { [ "$SKIPALL" = 1 ] && echo unknown || echo no; })   (bypass / battery-idle charging support)"
+log "LINKDROP=${LINKDROP:-}"
 log "REKICK=$REKICK${REKICK_KIND:+ ($REKICK_KIND)}${REKICK_NODES:+ [$REKICK_NODES]}"
 log "ACTIVE=$ACTIVE SKIPALL=$SKIPALL"
 log "CUR_USABLE=$CUR_USABLE CUR_FROZEN=$CUR_FROZEN BLIND=$BLINDV PROOF=$PROOF"
@@ -3630,6 +4008,11 @@ log "RECOMMENDED=$RECO"
 log "PATH_SENSITIVE=$(case "$RECO" in *"native level"*) echo no;; *CUT*|*BYPASS*|*DRAIN*|*drain*|*discharges*) echo yes;; *) echo no;; esac)"
 log "=====END====="
 log ""
+log "CUT means charge stop observed; it does not prove that charger input was cut."
+if [ -s "$BK/input-evidence" ]; then
+  log "Measured input evidence (paired positive reads; battery hold is graded separately):"
+  while IFS= read -r _ie; do log "  $_ie"; done < "$BK/input-evidence"
+fi
 log "recommended switch: $RECO"
 if [ "${MODE:-quick}" = complete ]; then
   log ""
@@ -3640,9 +4023,11 @@ if [ "${MODE:-quick}" = complete ]; then
     case "${RECO_LBL:-}" in *"$_sl"*) continue;; esac
     case "$_sl" in *"${RECO_LBL:-zzz_none}"*) continue;; esac
     _st="$(awk -F'\t' -v l="$_sl" '$1==l{v=$2} END{print v}' "$BK/stab" 2>/dev/null)"
+    _sc="$(awk -F'\t' -v l="$_sl" '$4==l{v=$1} END{print v}' "$REG" 2>/dev/null)"
+    _sc=${_sc:-unknown}
     case "$_st" in
-      daemon-held) log "  ~ daemon-held   $_sl   (re-arms alone, but the daemon holds it flat -- usable)";;
-      *)           log "  + also works    $_sl";;
+      daemon-held) log "  ~ daemon-held   $_sl   [$_sc] (re-arms alone, but the daemon holds it flat -- usable)";;
+      *)           log "  + also works    $_sl [$_sc]";;
     esac
   done
   if [ -n "$LEAKY$REASSERT$THROTTLE" ]; then
@@ -3709,11 +4094,8 @@ case "$(artifact_kind "$aconf" "${SUGGEST:-}")" in
       [ -n "$ACCCUR" ] && printf '%s\n' "$ACCCUR"
       printf 'ok=1\n'; } > "${ART}.tmp" 2>/dev/null ;;
 esac
-if [ -s "${ART}.tmp" ] && [ "$(tail -n1 "${ART}.tmp" 2>/dev/null)" = ok=1 ]; then
-  mv -f "${ART}.tmp" "$ART" 2>/dev/null && chmod 0644 "$ART" 2>/dev/null
-else
-  rm -f "${ART}.tmp" 2>/dev/null
-fi
+# The artifact stays private until restore() verifies the final controls.
+ART_READY=1
 if [ -s "$SNAP" ]; then
   _spr_restore=${_RESTORING:-0}; _RESTORING=1; icl_repair; _RESTORING=$_spr_restore
 fi
@@ -3722,7 +4104,7 @@ _csr(){ cat "$1" 2>/dev/null | sed -n '1p'; }
 _csn(){ local c; c="$(rd_ma "$1")" || { echo 0; return 1; }; echo "${c#-}"; }
 _cscap(){ _v=$(_csr "$1"); case "$_v" in ''|*[!0-9]*) echo 0;; *) [ "$_v" -ge 100000 ] && echo $((_v/1000)) || echo "$_v";; esac; }
 _ct="$(_csr $PSY/battery/charge_type)"; _stt="$(_csr $PSY/battery/status)"
-_imax=0; _iin=0; _vbus=0; _src=none
+_imax=0; _iin=0; _iinvalid=0; _vbus=0; _src=none
 for _u in usb ac main dc wireless pc_port; do
   [ -r "$PSY/$_u/online" ] || continue
   [ "$(_csr "$PSY/$_u/online")" = 1 ] || continue
@@ -3751,7 +4133,11 @@ if [ "$_src" != none ] || [ "$_stt" = Charging ] || [ "$_stt" = Full ]; then
     _uc=$(_cscap "$PSY/$_u/current_max")
     [ "${_uc:-0}" -gt "${_imax:-0}" ] 2>/dev/null && _imax=$_uc
     [ "$_vbus" != 0 ] || _vbus=$(voltage_mv "$PSY/$_u/voltage_now")
-    [ "$_iin" != 0 ] || { _iin=$(_csn "$PSY/$_u/input_current_now"); [ "$_iin" != 0 ] || _iin=$(_csn "$PSY/$_u/current_now"); }
+    if [ "$_iin" = 0 ]; then
+      for _cf in "$PSY/$_u/input_current_now" "$PSY/$_u/current_now"; do
+        if _cv=$(_csn "$_cf"); then _iin=$_cv; _iinvalid=1; [ "$_iin" = 0 ] || break; fi
+      done
+    fi
   done
 fi
 _ptype=
@@ -3775,7 +4161,7 @@ _ccc=$(_cscap $PSY/battery/constant_charge_current_max); [ "$_ccc" = 0 ] && _ccc
 _ibvalid=1; _ibua=$(rd_current "$CURF") || { _ibvalid=0; _ibua=0; }; _ib=$(( ${_ibua#-} / 1000 )); _vbuv=$(voltage_uv "$BATT/voltage_now"); _vb=$((_vbuv / 1000))
 _ibbad=0
 [ "${_ccc:-0}" -gt 0 ] 2>/dev/null && [ "${_ib:-0}" -gt "$(( _ccc * 3 / 2 ))" ] 2>/dev/null && _ibbad=1
-_iinbad=0; [ "${_iin:-0}" -gt 0 ] 2>/dev/null && [ "${_vbus:-0}" -gt 0 ] 2>/dev/null && [ "${_ib:-0}" -gt 0 ] 2>/dev/null && [ "${_vb:-0}" -gt 0 ] 2>/dev/null && [ "$(power_mw "$((_vbus * 1000))" "$((_iin * 1000))")" -lt "$(( $(power_mw "$_vbuv" "$_ibua") / 2 ))" ] 2>/dev/null && _iinbad=1
+_iinbad=0; [ "$_iinvalid" = 1 ] && [ "${_vbus:-0}" -gt 0 ] 2>/dev/null && [ "${_ib:-0}" -gt 0 ] 2>/dev/null && [ "${_vb:-0}" -gt 0 ] 2>/dev/null && [ "$(power_mw "$((_vbus * 1000))" "$((_iin * 1000))")" -lt "$(( $(power_mw "$_vbuv" "$_ibua") / 2 ))" ] 2>/dev/null && _iinbad=1
 [ "$_ibbad" = 1 ] && _iinbad=0
 [ "${_imax:-0}" -gt 0 ] 2>/dev/null && [ "${_iin:-0}" -gt "$(( _imax * 2 ))" ] 2>/dev/null && _iinbad=1
 case "${_stt:-}" in
@@ -3785,7 +4171,9 @@ esac
 log "+----------------------------------------------------"
 log "|  CHARGER / SPEED"
 log "|  source=$_src  negotiated=${_ptype:-unknown}  charge_type=${_ct:-?}  status=${_stt:-?}"
-log "|  input:   Imax=${_imax}mA  Iin=${_iin}mA$([ "${_iinbad:-0}" = 1 ] && echo ' (stale sample)')  Vbus=${_vbus}mV"
+_iind="${_iin}mA"
+[ "$_iinvalid" = 1 ] && [ "$_iinbad" = 0 ] || _iind="unavailable (unknown or contradictory sensor)"
+log "|  input:   Imax=${_imax}mA  Iin=${_iind}  Vbus=${_vbus}mV"
 _cccd="${_ccc}mA"; [ "$_ccc" -gt 0 ] 2>/dev/null || _cccd="n/a"
 _ibd=
 if [ "$_ibbad" = 1 ]; then _ibd=" (stale/implausible sample -- exceeds the charge-IC ceiling)"
@@ -3807,6 +4195,9 @@ elif [ "${_ibbad:-0}" = 1 ]; then
   log "|  -> BATTERY CURRENT SAMPLE IS STALE: ${_ib}mA exceeds the charge IC's ${_ccc}mA ceiling."
   log "|     Input telemetry is ~${_iin}mA (up to ${_imax}mA); ignore this instant's battery power and"
   log "|     resample before diagnosing charger speed. AMPS will not blame the cable from this sample."
+elif [ "$_iinvalid" != 1 ] || [ "$_iinbad" = 1 ]; then
+  log "|  -> input current unavailable: sensor units are unknown or input/battery evidence conflicts."
+  log "|     Battery magnitude ~${_ib}mA; this sample cannot diagnose input collapse or a cable limit."
 elif [ "$_imax" = 0 ] && [ "$_iin" = 0 ]; then
   _sd="$_src"; [ "$_sd" != none ] || _sd="an unnamed path"
   log "|  -> charging via $_sd, but this kernel publishes no input telemetry on any supply. Speed is"
@@ -3835,11 +4226,13 @@ elif [ "${_iinbad:-0}" = 1 ]; then
 else
   log "|  -> input ~${_iin}mA (up to ${_imax}mA) / battery ~${_ib}mA -- source+IC are delivering; compare against the stock-ROM number for the fast-charge target."
 fi
+restore
 log "+===================================================="
 log "|  VERDICT  (AMPS v$V${_AMPSID:+ [$_AMPSID]})"
 log "|  Device:       $(getprop ro.product.model 2>/dev/null) [$_advc / $_advs]"
 log "|  Best switch:  ${SUGGEST:-none}"
 log "|  Type: $acls    Confidence: $aconf"
+log "|  Restoration unresolved: ${fail:-0} (before policy handoff)"
 [ "${FS_DEMOTED:-0}" = 1 ] && log "|  note: the stress test DEMOTED an earlier pick -- any 'working'/'YES' line higher in this report naming a DIFFERENT switch is overridden by THIS box."
 if [ -n "$SUGGEST" ]; then
   log "|"

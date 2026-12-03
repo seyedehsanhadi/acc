@@ -99,6 +99,7 @@ daemon_ctrl() {
       exit 0
     ;;
     stop)
+      touch $TMPDIR/.stopped-by-user 2>/dev/null || :
       . $execDir/release-lock.sh
       exit 0
     ;;
@@ -333,10 +334,11 @@ ensure_tmpdir_links
   || {
     export logF=$TMPDIR/.logf
     $TMPDIR/acc $config "$@" >/dev/null
-    case $? in
+    _r=$?
+    case $_r in
       0) echo Ok;;
       15) echo Idle;;
       *) echo Fail;;
     esac
-    return $?
+    exit $_r
   }

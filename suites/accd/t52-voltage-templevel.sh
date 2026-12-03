@@ -174,7 +174,7 @@ case "$_vp" in *'good=4150000 bad=4200000'*) ok "partial verification distinguis
   *) no "partial voltage verification is dishonest: $_vp";; esac
 
 _sp=$(xf set_prop "$SP")
-printf '%s' "$_sp" | grep -q 'set_ch_volt.*|| setRc=\$?' \
+printf '%s' "$_sp" | grep -q 'set_ch_volt.*|| {* *setRc=\$?' \
   && printf '%s' "$_sp" | grep -q 'return "\$setRc"' \
   && ok "a rejected voltage propagates a non-zero command verdict" \
   || no "set_prop still hides a rejected voltage behind exit 0"

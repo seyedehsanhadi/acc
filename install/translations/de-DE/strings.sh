@@ -205,16 +205,9 @@ z.B.,
             acc -t /sdcard/experimental_switches.txt (testet eigene/fremde Schalter)
     -T|--logtail Überwachung des accd-Protokolls (tail -F)
         z.B., acc -T
-    -u|--upgrade [-c|--changelog] [-f|--force] [-k|--insecure] [-n|--non-interactive] Online-Upgrade/Downgrade
-        z.B.,
-            acc -u dev (Upgrade auf die neueste Entwicklungsversion)
-            acc -u (letzte Version aus dem aktuellen Zweig)
-            acc -u master^1 -f (vorherige stabile Version)
-            acc -u -f dev^2 (zwei dev-Versionen unter der neuesten dev)
-            acc -u v2020.4.8-beta --force (erzwingt Upgrade/Downgrade auf v2020.4.8-beta)
-            acc -u -c -n (wenn ein Update verfügbar ist, wird der Versionscode (Integer) und der Link zum Änderungsprotokoll ausgegeben)
-            acc -u -c (wie oben, aber mit Installationsaufforderung)
-    -U|--uninstall Vollständiges Entfernen von acc und AccA
+    -u|--upgrade   Zeigt, wie man aktualisiert: die Update-Taste im Root-Manager oder acc -F mit der Release-ZIP
+
+    -U|--uninstall [a]   Entfernt acc und seine Dateien vollständig (die AccA-App bleibt); mit "a" ohne Rückfrage
         z.B.: acc -U
     -v|--version Acc-Version und Versionscode ausgeben
         z.B., acc -v
@@ -229,8 +222,8 @@ Exit-Codes:
     2. Falsche Befehlssyntax
     3. Fehlende Busybox-Binärdatei
     4. Nicht als root ausgeführt
-    5. Update verfügbar ("--upgrade")
-    6. Keine Aktualisierung verfügbar ("--upgrade")
+    5. Update verfügbar (nur Installer)
+    6. Keine Aktualisierung verfügbar (nur Installer)
     7. Deaktivierung des Ladevorgangs fehlgeschlagen
     8. Daemon läuft bereits ("--daemon start")
     9. Daemon läuft nicht ("--daemon" und "--daemon stop")

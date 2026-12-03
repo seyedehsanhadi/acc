@@ -89,7 +89,7 @@ Utilisation
 
   accd,   Afficher le status acc/daemon (fonctionne ou pas)
 
-  acc [pause_capacity/millivolts [resume_capacity/millivolts, défault: pause_capacity/millivolts - 5%/50mV]]
+  acc [pause_capacity/millivolts [resume_capacity/millivolts, défault: pause_capacity/millivolts - 5%/150mV]]
     ex,
       acc 75 70
       acc 80 (resume_capacity par défaut 80% - 5)
@@ -174,7 +174,7 @@ Options
 
   -le   Identique à -l -e
 
-  -n|--notif [["STRING" (défaut: ":)")] [USER ID (défaut: 2000 (shell))]]   Affiche une notification Android; peut ne pas marcher sur tout les systèmes
+  -n|--notif ["STRING" (défaut: ":)")]   Affiche une notification Android; peut ne pas marcher sur tout les systèmes
     ex, acc -n "Hello, World!"
 
   -p|--parse [<fichier de base> <fichier à analyser>] | <fichier à analyser>]   Aide à trouver les potentiels commutateurs de charge rapidement, pour tout appareil
@@ -274,17 +274,9 @@ Options
   -T|--logtail   Surveille le log accd (suivre -F)
     ex, acc -T
 
-  -u|--upgrade [-c|--changelog] [-f|--force] [-k|--insecure] [-n|--non-interactive]   Mise à jour/rétrograde en ligne
-    ex,
-      acc -u dev (met à jour par rapport à la dernière version dev)
-      acc -u (dernière version de la branche actuelle)
-      acc -u master^1 -f (avant dernière sortie stable)
-      acc -u -f dev^2 (deux versions dev avant la dernière version dev)
-      acc -u v2020.4.8-beta --force (force la mise à jour/rétrograde à v2020.4.8-beta)
-      acc -u -c -n (si une mise à jour est diponible, affiche le code de version (nombre entier) et le lien du journal des modifications)
-      acc -u -c (pareil qu'au dessus, mais avec une invité d'installation)
+  -u|--upgrade   Indique comment mettre à jour : le bouton Mettre à jour du gestionnaire root, ou acc -F avec le zip de la version
 
-  -U|--uninstall   Désinstalle comptètement acc et AccA
+  -U|--uninstall [a]   Supprime complètement acc et ses fichiers (l'application AccA reste) ; avec "a", sans confirmation
     ex, acc -U
 
   -v|--version   Affiche la version de acc et le code de version
@@ -304,8 +296,8 @@ Codes de sortie
   2. Syntaxe de commande incorrecte
   3. Il manque un binaire busybox
   4. N'est pas lancé en tant que superutilisateur
-  5. Mise à jour disponible ("--upgrade")
-  6. Pas de mise à jour disponible ("--upgrade")
+  5. Mise à jour disponible (installateurs uniquement)
+  6. Pas de mise à jour disponible (installateurs uniquement)
   7. N'a pas pu arrêter le chargement
   8. Le daemon et déjà lancé ("--daemon start")
   9. Le daemon n'est pas lancé ("--daemon" and "--daemon stop")

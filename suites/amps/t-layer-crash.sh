@@ -121,10 +121,10 @@ _r=$(harness 'lyr_mark 5; lyr_skip 5 && echo SKIP || echo RUN')
 
 # ---- 9: the guard is actually wired into the read-heavy layers --------------------------------------
 _miss=
-for _l in 6 6f 6g S1; do
+for _l in 6 6f S1; do
   grep -q "lyr_skip $_l" "$AMPS" || _miss="$_miss $_l"
 done
-[ -z "$_miss" ] && ok "the guard is wired into layers 6, 6f, 6g and S1" \
+[ -z "$_miss" ] && ok "the guard is wired into layers 6, 6f and S1" \
                  || no "no lyr_skip in layer(s):$_miss - the record would be written and never used"
 
 # ---- 10: reaching our own exit clears the marker ----------------------------------------------------
@@ -136,17 +136,17 @@ grep -q 'rm -f "\$LYR"' "$AMPS" \
 # The first version of this guard recorded ANY layer and told the user it would be skipped from now
 # on "so the same thing cannot happen again". lyr_skip is called in exactly four places, so for the
 # other fourteen layers that sentence was false and the next scan did the same thing.
-_r=$(harness 'for l in S1 6 6f 6g; do lyr_skippable $l && printf "%s:yes " $l || printf "%s:NO " $l; done')
-[ "$_r" = "S1:yes 6:yes 6f:yes 6g:yes " ] \
-  && ok "the four layers with a lyr_skip call are the ones declared skippable" \
+_r=$(harness 'for l in S1 6 6f; do lyr_skippable $l && printf "%s:yes " $l || printf "%s:NO " $l; done')
+[ "$_r" = "S1:yes 6:yes 6f:yes " ] \
+  && ok "the three layers with a lyr_skip call are the ones declared skippable" \
   || no "skippable set is [$_r]"
-_r=$(harness 'for l in 0 1 2 3 S2 4 4b 4c 4d 5 6b 6c 6d 6e 7 RECAP; do lyr_skippable $l && printf "%s " $l; done')
+_r=$(harness 'for l in 0 1 2 3 S2 4 4b 4c 4d 5 6b 6c 6d 6e 6g 7 RECAP; do lyr_skippable $l && printf "%s " $l; done')
 [ -z "$_r" ] \
   && ok "no layer without a skip check is declared skippable" \
   || no "these have no lyr_skip call but are claimed skippable: [$_r]"
 # and the source must actually carry a call for each claimed one
 _missing=
-for _l in S1 6 6f 6g; do grep -q "lyr_skip $_l" "$AMPS" || _missing="$_missing $_l"; done
+for _l in S1 6 6f; do grep -q "lyr_skip $_l" "$AMPS" || _missing="$_missing $_l"; done
 [ -z "$_missing" ] && ok "every layer declared skippable has a real lyr_skip call" \
                     || no "declared skippable with no call:$_missing"
 

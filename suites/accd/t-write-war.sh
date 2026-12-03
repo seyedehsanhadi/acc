@@ -45,7 +45,7 @@ rq(){
   echo 925000 > $W/ps/qcom-battery/restrict_cur; echo 1 > $W/ps/qcom-battery/restrict_chg; echo 3000000 > $W/ps/usb/current_max
   echo 2000000 > $W/ps/usb/input_current_max; echo 3000000 > $W/ps/tcpm-source-psy-usbpd0/current_max
   echo "$1" > $W/curr; : > $W/t/.mcc-custom; : > $W/writes
-  [ -z "${4-}" ] || : > $W/d/.restrict-nobind
+  [ -z "${4-}" ] || echo "v2 fixture" > $W/d/.restrict-nobind
   {
     echo "TMPDIR=$W/t; dataDir=$W/d; PS=$W/ps; W=$W"
     echo 'applyOnPlug=(); chargingSwitch=(); maxChargingVoltage=()'
@@ -53,7 +53,7 @@ rq(){
     echo "maxChargingCurrent=($_m $W/ps/qcom-battery/restrict_cur::${_m}000::1000000 usb/current_max::${_m}000::2000000 usb/input_current_max::${_m}000::650000 tcpm-source-psy-usbpd0/current_max::${_m}000::2000000)"
     echo 'write(){ _v=$(eval echo $1); [ "$(cat "$2")" = "$_v" ] && return 0; echo "$_v" > "$2"; echo "$2" >> $W/writes; }'
     echo '_wlog(){ :; }; warn_once_per(){ :; }; isAccd=true'
-    echo 'read_status(){ echo Charging; }; current_now(){ cat $W/curr; }'
+    echo 'read_status(){ echo Charging; }; current_now(){ cat $W/curr; }; _se_pack_flow(){ echo charging; }'
     echo "_vbus_mv(){ echo ${2:-8800}; }"
     sed -n '/^_se_int() {/,/^}/p;/^_se_ma() {/,/^}/p' "$ARM/state-export.sh"
     sed -n '/^apply_on_plug() {/,/^}/p' "$ARM/misc-functions.sh"

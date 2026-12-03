@@ -9,6 +9,7 @@ bin_dir=/data/adb/vr25/bin
 busybox_dir=/dev/.vr25/busybox
 magisk_busybox="$(ls /data/adb/*/bin/busybox /data/adb/magisk/busybox 2>/dev/null || :)"
 
+if ! mkdir -p /dev 2>/dev/null && /system/bin/mkdir -p /dev 2>/dev/null; then mkdir() { /system/bin/mkdir "$@"; }; fi
 [ -x $busybox_dir/ls ] || {
   mkdir -p $busybox_dir
   chmod 0755 $busybox_dir $bin_dir/busybox 2>/dev/null || :
@@ -74,6 +75,7 @@ magisk_busybox="$(ls /data/adb/*/bin/busybox /data/adb/magisk/busybox 2>/dev/nul
     # of aborting. The daemon/installer leave it unset, so busybox stays mandatory for them.
     ${BB_OPTIONAL:-false} && echo "-> BB_OPTIONAL set: continuing with /system tools (some steps limited)" || exit 3
   }
+  ! $busybox_dir/mkdir -p /dev 2>/dev/null && /system/bin/mkdir -p /dev 2>/dev/null && ln -sf /system/bin/mkdir $busybox_dir/mkdir 2>/dev/null || :
 }
 
 # timeout(1) is `timeout SECS PROG` on toybox and busybox >= 1.30, but `timeout -t SECS PROG` on

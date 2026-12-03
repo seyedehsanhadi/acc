@@ -27,17 +27,19 @@ rm -rf $W; mkdir -p $W/t $W/d/logs
   echo 'date(){ case "$1" in +%s) cat $W/now;; *) command date "$@";; esac; }'
   echo 'sleep(){ echo $(( $(cat $W/now) + ${1%.*} )) > $W/now; [ -f $W/seq ] && _seq_tick; :; }'
   echo '_seq_tick(){ s=$(sed -n 1p $W/seq); sed -i 1d $W/seq 2>/dev/null; case "$s" in 1) touch $W/live;; 0) rm -f $W/live;; esac; }'
+  echo '_cd_clock(){ _cdNow=$(cat $W/now); }'
   echo 'present(){ [ ! -f $W/unplugged ]; }'
   echo '_fs_hv(){ [ -f $W/live ] && [ ! -f $W/nodeonly ]; }'
   echo '_fs_live(){ [ -f $W/live ]; }'
   echo '_cdthr_live(){ [ -f $W/live ]; }'
   echo 'temp_now(){ cat $W/temp; }'
   echo '_lt_pause_cap(){ :; }'
+  echo '_cd_check(){ :; }'
   echo 'flight_rec(){ echo "$1" >> $W/flight; }'
   echo 'warn_once_per(){ :; }'
   echo 'temperature=(38 42 37 55); cooldownRatio=(6 3)'
   sed -n '/^_wlog() {/,/^}/p' "$ARM/misc-functions.sh"
-  for f in _fs_watch _fs_unsafe _cdthr_rank _cdthr_gone _cdthr_why _cdthr_release _cdthr_cycle; do sed -n "/^  $f() {/,/^  }/p" "$ARM/accd.sh"; done
+  for f in _fs_watch _fs_unsafe _cdthr_rank _cdthr_room _hr_mark _hr_learn _cdthr_gone _cdthr_why _cdthr_release _cdthr_cycle; do sed -n "/^  $f() {/,/^  }/p" "$ARM/accd.sh"; done
 } > $W/lib.sh
 . $W/lib.sh
 for f in _fs_watch _fs_unsafe _cdthr_release _cdthr_cycle _cdthr_gone; do command -v $f >/dev/null 2>&1 || no "accd.sh has no $f"; done
@@ -45,7 +47,7 @@ for f in _fs_watch _fs_unsafe _cdthr_release _cdthr_cycle _cdthr_gone; do comman
 
 L=$W/t/.write-ledger
 N=$W/cd
-reset(){ echo 1000 > $W/now; echo 0 > $N; _cdthrN=$N; _cdthrSet=0; _cdthrT=; _cdthrEaseT=; rm -f $W/t/.cdthr-bad $W/seq $W/d/.fs-learned; : > $L; touch $W/live; echo 385 > $W/temp; }
+reset(){ echo 1000 > $W/now; echo 0 > $N; _cdthrN=$N; _cdthrSet=0; _cdthrOwned=true; _cdthrRestore=0; _cdthrT=; _cdthrEaseT=; rm -f $W/t/.cdthr-bad $W/seq $W/d/.fs-learned; : > $L; touch $W/live; echo 385 > $W/temp; }
 
 reset
 _cdthr_cycle; r=$?
@@ -61,7 +63,11 @@ _cdthr_cycle
 
 reset; _cdthrSet=1; _cdthrT=390; echo 5 > $N
 _cdthr_cycle
-[ "$(cat $N)" = 5 ] && [ "$_cdthrSet" = 5 ] && ok "phone throttles at 5 on its own while not heating: ACC follows it instead of writing 1 back" || no "ACC fought the phone (node=$(cat $N))"
+[ "$(cat $N)" = 1 ] && ok "falling but still warm: ACC keeps the cooling restriction until recovery" || no "warm throttle relaxed (node=$(cat $N))"
+
+reset; _cdthrSet=1; _cdthrT=390; echo 370 > $W/temp; echo 5 > $N
+_cdthr_cycle
+[ "$(cat $N)" = 5 ] && [ "$_cdthrOwned" = false ] && ok "at recovery: ACC follows the phone without claiming its write" || no "recovered phone restriction not followed"
 
 reset; _cdthrSet=1; _cdthrT=380; echo 5 > $N
 _cdthr_cycle

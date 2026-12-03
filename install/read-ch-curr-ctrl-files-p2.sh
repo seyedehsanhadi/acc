@@ -50,7 +50,7 @@ elif [ ! -f $TMPDIR/.mcc-read ]; then
 
   # Keep the outgoing snapshot; the merge at the end of this block never lets a default go DOWN.
   [ ! -f $currCtrl ] || cp -f $currCtrl ${currCtrl}.prev 2>/dev/null || :
-  rm $currCtrl ${currCtrl}_ 2>/dev/null || :
+  rm $currCtrl ${currCtrl}_ ${currCtrl}_mtk 2>/dev/null || :
   . $execDir/ctrl-files.sh
   plugins=/data/adb/vr25/acc-data/plugins
   [ -f $plugins/ctrl-files.sh ] && . $plugins/ctrl-files.sh
@@ -59,6 +59,9 @@ elif [ ! -f $TMPDIR/.mcc-read ]; then
     while read file; do
       chmod a+r $file || continue
       defaultValue="$(cat $file 2>/dev/null)" || continue
+      case "$file:$defaultValue" in
+        mtk-master-charger/constant_charge_current_max:-1) echo ${file}::v000::-1 >> ${currCtrl}_mtk; continue;;
+      esac
       case "$defaultValue" in
         ""|-*|*" "*|[01]|*[a-zA-Z]*) continue;;
         [1-9]*)
@@ -104,6 +107,7 @@ elif [ ! -f $TMPDIR/.mcc-read ]; then
     $currentWorkaround \
       && grep -i batt $TMPDIR/.ctrl > ${currCtrl} \
       || cat $TMPDIR/.ctrl > ${currCtrl}
+    $currentWorkaround || cat ${currCtrl}_mtk >> ${currCtrl} 2>/dev/null || :
 
     # A DEFAULT MUST NEVER GO DOWN.
     #
@@ -150,5 +154,5 @@ elif [ ! -f $TMPDIR/.mcc-read ]; then
   fi
 fi
 
-rm ${currCtrl}_ $TMPDIR/.ctrl 2>/dev/null
+rm ${currCtrl}_ ${currCtrl}_mtk $TMPDIR/.ctrl 2>/dev/null
 touch $TMPDIR/.mcc-read) || :

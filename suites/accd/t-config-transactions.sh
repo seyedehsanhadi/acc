@@ -90,6 +90,14 @@ save own:s '_cfgSwitchLoaded=""; chargingSwitch=(battery/input_suspend 0 1)'
 check "$(value chargingSwitch)" '(battery/charging_enabled 1 0 --)' 'daemon selection cannot overwrite a later switch edit'
 
 reset
+save set:s 's="battery/charging_enabled 1 0"'
+save own:s '_cfgSwitchLoaded="battery/charging_enabled 1 0"; _cfgPendingSwitch="battery/charging_enabled 1 0"; chargingSwitch=(battery/input_suspend 0 1)'
+check "$(value chargingSwitch)" '(battery/charging_enabled 1 0)' 'deferred active hold cannot overwrite the requested unlocked switch'
+save set:s 's=""'
+save own:s '_cfgSwitchLoaded=""; _cfgPendingSwitch=""; chargingSwitch=(battery/input_suspend 0 1)'
+check "$(value chargingSwitch)" '()' 'deferred hold cannot undo a request for automatic selection'
+
+reset
 save set:pc,rc,mcc 'pc=88; rc=80; mcc=900'
 save own:mcc 'pause_capacity=66; resume_capacity=61; pc=66; rc=61; maxChargingCurrent=(900 battery/current_max::900000::3000000)'
 check "$(value capacity)" '(5 101 80 88 false)' 'daemon pause aliases cannot overwrite newer capacity settings'

@@ -11,8 +11,13 @@ AD=${AD:-$execDir/accd.sh}
 [ -f "$AD" ] || { no "missing $AD"; fin; exit $?; }
 
 lift() { awk -v f="  $1() {" '$0 == f {p=1} p {print} p && $0 == "  }" {exit}' "$AD"; }
-FNS="$(lift _cdthr_rank)
+FNS="$(lift _cd_clock)
+$(lift _cdthr_rank)
 $(lift _fs_unsafe)
+$(lift _fs_proven)
+$(lift _cdthr_room)
+$(lift _hr_mark)
+$(lift _hr_learn)
 $(lift _cdthr_gone)
 $(lift _cdthr_why)
 $(lift _cdthr_release)
@@ -39,9 +44,9 @@ run() {
     _n=0
     temp_now() { set -- $_temps; shift $_n 2>/dev/null; echo "${1:-380}"; }
     _lt_pause_cap() { [ "$_pause" = below ]; }
-    present() { return 0; }
+    present() { [ "${PRES:-1}" = 1 ]; }
     _wlog() { echo "$*" >> "$W/log"; }
-    flight_rec() { :; }; _fs_watch() { :; }
+    flight_rec() { :; }; _fs_watch() { :; }; _cd_check() { :; }
     sleep() { [ -z "${ROMW:-}" ] || echo "$ROMW" > "$W/cd"; }
     eval "$FNS"
     _cdthr_live() { if [ "$(cat "$W/cd")" != "$_node0" ]; then [ "$_livepost" = 1 ]; else [ "$_live" = 1 ]; fi; }
@@ -64,10 +69,15 @@ r=$(run 0 1 1 "390 384" below 2)
 case "$r" in "rc=00 set=3 node=3 bad=no") ok "cooling under level 3: stays at 3";; *) no "hold while cooling: $r";; esac
 
 r=$(run 1 1 1 "390" below 1)
-case "$r" in "rc=0 set=0 node=1 bad=no") ok "a stronger throttle set by the phone (1) is never weakened";; *) no "engine coexistence: $r";; esac
+case "$r" in "rc=0 set=1 node=1 bad=no") ok "a stronger throttle set by the phone (1) is never weakened";; *) no "engine coexistence: $r";; esac
 
 r=$(run 0 1 0 "390" below 1)
 case "$r" in "rc=1 set=0 node=0 bad=yes") ok "if fast charge drops after the write, it is released and the plug falls back to the switch cycle";; *) no "fallback: $r";; esac
+K="cooldown throttle: cool_down <- 3"
+n=$(awk -F'\t' -v k="$K" '$2==k {print $1}' "$W/data/.fs-learned" 2>/dev/null)
+[ "$n" = 2 ] && ok "RMX3370: a level proven to end fast charge is remembered on the first kill, not the second" || no "first proven kill not learned: count=${n:-none}"
+r=$(PRES=0 run 0 1 0 "390" below 1)
+[ ! -s "$W/data/.fs-learned" ] && ok "a drop because the cable was pulled teaches nothing" || no "an unplug was learned as a kill: $(cat "$W/data/.fs-learned")"
 
 r=$(run 0 0 0 "390" below 1)
 case "$r" in "rc=1 set=0 node=0 bad=no") ok "no fast-charge session: nothing is written";; *) no "no session: $r";; esac
@@ -79,7 +89,10 @@ r=$(run 0 1 1 "390" above 1)
 case "$r" in "rc=1 set=0 node=0 bad=no") ok "at or above the pause level: nothing is written";; *) no "above pause: $r";; esac
 
 r=$(ROMW=5 run 0 1 1 "385" below 1)
-case "$r" in "rc=0 set=5 node=5 bad=no") ok "a weaker level the phone sets while the pack is not heating is followed (test24)";; *) no "ROM override during the wait: $r";; esac
+case "$r" in "rc=0 set=3 node=3 bad=no") ok "a weaker phone level above recovery cannot undo active cooling";; *) no "ROM override during the wait: $r";; esac
+
+r=$(ROMW=5 run 0 1 1 "370" below 1)
+case "$r" in "rc=0 set=5 node=5 bad=no") ok "a weaker phone level at recovery is followed";; *) no "ROM recovery during the wait: $r";; esac
 
 r=$(ROMW=0 run 0 1 1 "385" below 1)
 case "$r" in "rc=0 set=3 node=3 bad=no") ok "the phone clearing cool_down to 0 mid-cycle is overridden back to 3";; *) no "ROM clear during the wait: $r";; esac
@@ -114,7 +127,7 @@ ease() { echo 5 > "$W/cd"; rm -f "$W/data/.fs-learned"; [ -z "$1" ] || printf '2
 [ "$(ease "cooldown throttle eased: cool_down <- 7")" = "set=5 node=5" ] && ok "RMX3370: an ease step that dropped fast charge twice before is not taken again" || no "learned ease step taken again: $(ease "cooldown throttle eased: cool_down <- 7")"
 
 r=$(SET0=3 T0=385 ROMW=7 run 3 1 1 "385" below 1)
-case "$r" in "rc=0 set=7 node=7 bad=no") ok "a weaker level the phone sets while the pack is not heating is followed";; *) no "follow 7: $r";; esac
+case "$r" in "rc=0 set=1 node=1 bad=no") ok "a warm plateau cannot hand cooling back to a weaker phone level";; *) no "warm follow 7: $r";; esac
 r=$(LEARN="cooldown throttle eased: cool_down <- 7" SET0=3 T0=385 ROMW=7 run 3 1 1 "385" below 1)
 case "$r" in "rc=0 set=1 node=1 bad=no") ok "RMX3370 screen-off: a level that ended fast charge before is never followed, ACC's level is restored";; *) no "followed a learned-unsafe level: $r";; esac
 

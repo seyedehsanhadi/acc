@@ -6,7 +6,7 @@ BI=$execDir/batt-interface.sh
 SE=$execDir/state-export.sh
 W=${TMPDIR_T:-/data/local/tmp}/phantom-$$
 trap 'cd /; rm -rf "$W"' EXIT
-for fn in online online_f present_f present read_status; do
+for fn in online online_f present_f present_node present read_status; do
   body=$(sed -n "/^$fn() {/,/^}/p" "$BI")
   [ -n "$body" ] || { echo "FAIL missing $fn"; exit 2; }
   eval "$body"

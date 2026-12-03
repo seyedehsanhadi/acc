@@ -269,10 +269,38 @@ _se_supply_nodes() {
 }
 
 _se_plugged() {
-  local _n= _v=
+  local _n= _v= _p= _r= _tc=
+  # Same Type-C attachment rule as present_node() in batt-interface.sh.
+  for _p in /sys/class/typec/port[0-9]*; do
+    case "${_p##*/}" in *-*) continue;; esac
+    [ -e "$_p" ] || continue
+    _tc=none
+    [ -e "$_p-partner" ] || continue
+    _r=; { read -r _r < "$_p/power_role"; } 2>/dev/null || :
+    case "$_r" in *"[source]"*) ;; *sink*) _tc=sink; break;; esac
+  done
   for _n in $(_se_supply_nodes present); do
+    # Match present(): MTK charger-manager PRESENT describes the chip, not the cable.
+    if [ "$_n" = mtk-master-charger/present ]; then
+      _v=; { read -r _v < /sys/class/power_supply/mtk-master-charger/online; } 2>/dev/null || :
+      case "$_v" in 0|1) continue;; esac
+    fi
     _v=; { read -r _v < "/sys/class/power_supply/$_n"; } 2>/dev/null || :
     case "$_v" in 1) ;; *) continue;; esac
+    # Same no-input, 0V exception as present(): the chip exists, no cable is attached.
+    _v=; { read -r _v < "/sys/class/power_supply/${_n%present}online"; } 2>/dev/null || :
+    if [ "$_n" != wireless/present ]; then
+      if [ "$_v" = 1 ]; then
+        [ "$_tc" != sink ] || [ -f "${TMPDIR:-/dev/.vr25/acc}/.typec-ok" ] || : > "${TMPDIR:-/dev/.vr25/acc}/.typec-ok" 2>/dev/null || :
+      elif [ -n "$_tc" ] && [ -f "${TMPDIR:-/dev/.vr25/acc}/.typec-ok" ]; then
+        [ "$_tc" = sink ] && { echo true; return; }
+        continue
+      fi
+    fi
+    if [ "$_v" != 1 ]; then
+      _v=; { read -r _v < "/sys/class/power_supply/${_n%present}voltage_now"; } 2>/dev/null || :
+      [ "$_v" != 0 ] || continue
+    fi
     # Same Samsung wireless-receiver exception as present() in batt-interface.sh.
     if [ "$_n" = wireless/present ] && [ -f /sys/class/power_supply/battery/batt_slate_mode ]; then
       _v=; { read -r _v < /sys/class/power_supply/battery/online; } 2>/dev/null || :
@@ -575,9 +603,17 @@ _se_class() {
 #   measured   = they DISAGREE -> the kernel status is lying (e.g. Tensor reports a status
 #                that does not match current); trust the CURRENT, not the status node
 #   unverified = not enough signal (current unreadable, or status Unknown)
-# $1=status $2=measuredClass $3=current
+# $1=status $2=measuredClass $3=current $4=polaritySource $5=ccDir $6=plugged
 _se_trust() {
   case "${3:-null}" in null|'') echo unverified; return;; esac
+  # A status-derived direction cannot independently verify the same status word.
+  case "${4:-}" in bootstrap|unstable)
+    if [ "${6:-}" = true ]; then
+      case "${5:-}" in rising|falling) :;; *)
+        case "$2" in charging|drain) echo unverified; return;; esac
+      ;; esac
+    fi
+  ;; esac
   local sc=
   case "$1" in
     Charging) sc=charging;;
@@ -618,6 +654,70 @@ _se_bus_mv() {   # $1 = this supply's own mV, $2 = pack mV -> $_sebus (mV, or nu
   done
 }
 
+# Read-only battery evidence for input recovery. Never call is_charging here: it
+# may probe switches or apply policy. A zero input sensor is not proof of a stall.
+_se_pack_flow() {
+  local root="${ACC_PSY:-/sys/class/power_supply}" b raw ma status pol old= stamp= now age delta cc anchor kv sv= confirmed=
+  b="${battCapacity:-}"; b="${b%/*}"
+  [ -n "${battCapacity:-}" ] || b="$root/battery"
+  for anchor in "${TMPDIR:-/dev}/.cc_then" "${SE_CCCACHE:-${dataDir:-/data/adb/vr25/acc-data}/.se-cc}"; do
+    old=; stamp=
+    [ -r "$anchor" ] || continue
+    read -r old stamp < "$anchor" || :
+    case "$old:$stamp" in *[!0-9:]*|:*|*:) continue;; esac
+    [ "${#old}" -le 10 ] && [ "${#stamp}" -le 10 ] || continue
+    # Anchors have different readers. Never subtract an attribute from a uevent
+    # anchor (some kernels expose a stale constant in the standalone attribute).
+    if [ "$anchor" = "${TMPDIR:-/dev}/.cc_then" ]; then
+      command -v cc_now >/dev/null 2>&1 || continue
+      cc=$(cc_now 2>/dev/null)
+    else
+      local key value
+      cc=
+      if [ -r "$b/uevent" ]; then
+        while IFS== read -r key value; do
+          [ "$key" != POWER_SUPPLY_CHARGE_COUNTER ] || { cc=$value; break; }
+        done < "$b/uevent"
+      fi
+      [ -n "$cc" ] || { _se_rd "$b/charge_counter"; cc=$_seraw; }
+    fi
+    _se_int "$cc"; cc=$_senum
+    [ "$cc" != null ] && [ "$cc" -gt 0 ] || continue
+    [ -n "${now:-}" ] || now=$(date +%s 2>/dev/null)
+    case "$now" in ''|*[!0-9]*) continue;; esac
+    age=$((now-stamp)); delta=$((cc-old))
+    [ "$age" -ge 3 ] && [ "$age" -le 90 ] && [ "${delta#-}" -le "$((age*30000))" ] || continue
+    if [ "$delta" -ge 150 ]; then echo charging; return
+    elif [ "$delta" -le -150 ]; then echo drain; return; fi
+  done
+  _se_rd "${currFile:-$b/current_now}"; raw=$_seraw
+  _se_ma "$raw"; ma=$_sema
+  if [ "$ma" = null ]; then echo unknown; return; fi
+  if [ "${ma#-}" -le 30 ]; then echo idle; return; fi
+  _se_rd "${battStatus:-$b/status}"; status=$_seraw
+  pol=${_DPOL:-}
+  [ -n "$pol" ] || { _se_rd "${TMPDIR:-/dev}/.dpol"; pol=$_seraw; }
+  [ ! -f "${TMPDIR:-/dev}/.dpol_unstable" ] || pol=
+  # The daemon sign can be learned from a stale kernel status. A conflicting
+  # physics-learned cache must veto that fallback, not turn discharge into a
+  # recovery trigger. Fresh counter evidence above remains authoritative.
+  for kv in $(cat "${SE_POLCACHE:-${dataDir:-/data/adb/vr25/acc-data}/.se-polarity}" 2>/dev/null); do
+    case "$kv" in sv=*) sv=${kv#*=};; confirmed=*) confirmed=${kv#*=};; esac
+  done
+  if [ "$sv" = 4 ]; then
+    case "$confirmed:$pol" in
+      unstable:*|normal:+|inverted:-) echo unknown; return;;
+    esac
+  fi
+  case "$pol:$ma" in
+    +:-*|-:[0-9]*) echo charging;;
+    +:[0-9]*|-:-*)
+      # A contradictory status blocks repair until the counter can arbitrate.
+      case "$status" in Charging|Full) echo unknown;; *) echo drain;; esac;;
+    *) echo unknown;;
+  esac
+}
+
 _se_input_ma() {
   local raw a node="${2:-}" factor="${inputAmpFactor:-}" cache="${TMPDIR:-/dev}/.iinmicro"
   _sema=null
@@ -631,7 +731,7 @@ _se_input_ma() {
       [ -z "$node" ] || grep -qxF "$node" "$cache" 2>/dev/null || echo "$node" >> "$cache" 2>/dev/null || :
     elif [ -n "$node" ] && grep -qxF "$node" "$cache" 2>/dev/null; then
       factor=1000000
-    elif [ "$a" = 0 ]; then _sema=0; return 0
+    elif [ "$a" = 0 ]; then factor=1000
     else return 0; fi
   fi
   case "$factor" in
@@ -639,6 +739,12 @@ _se_input_ma() {
     1000000) [ "$a" -le 100000000 ] || return 0; _sema=$((raw / 1000));;
   esac
   _se_icl_guard "$node"
+  # Shared by acc -i, state export and recovery. Do not apply to limit/vote nodes.
+  case "$node" in
+    */current_now|*/input_current_now|*/input_current_settled)
+      if [ "$_sema" != null ] && [ "${_sema#-}" -le "${hvDeadMa:-50}" ] \
+        && [ "$(_se_pack_flow)" = charging ]; then _sema=null; fi;;
+  esac
 }
 
 # A supply cannot draw more than the limit it negotiated for itself.
@@ -868,13 +974,19 @@ _se_charge() {
 # instead of "no switch".
 _se_native() {
   local d sl st
-  for d in /sys/devices/platform/google,charger /sys/devices/platform/soc/soc:google,charger; do
+  for d in ${NATIVE_DIRS:-/sys/devices/platform/google,charger /sys/devices/platform/soc/soc:google,charger}; do
     [ -e "$d/charge_stop_level" ] || continue
     sl=$(cat "$d/charge_stop_level" 2>/dev/null); st=$(cat "$d/charge_start_level" 2>/dev/null)
     printf '"native":{"enabled":true,"stopLevel":%s,"startLevel":%s}' "$(_se_num "$sl")" "$(_se_num "$st")"
     return
   done
   printf '"native":{"enabled":false}'
+}
+
+
+_se_effective_switch() {
+  local effective="${chargingSwitch[*]-}"
+  printf '"effective":"%s","automatic":false' "$(_se_esc "$effective")"
 }
 
 
@@ -974,7 +1086,7 @@ write_state() {
     psrc=$(_se_polarity_source)
     ccdir=$(_se_ccdir "$ue_cc")
     mclass=$(_se_class "$cur" "$plugged" "$units" "$polarity" "$ccdir" "$status")
-    trust=$(_se_trust "$status" "$mclass" "$cur")
+    trust=$(_se_trust "$status" "$mclass" "$cur" "$psrc" "$ccdir" "$plugged")
     conf=low
     { [ "$units" != unknown ] && [ "$cur" != null ]; } && conf=medium
     [ "$trust" = trusted ] && conf=high
@@ -999,8 +1111,8 @@ write_state() {
       printf ',%s' "$(_se_native)"
       printf ',"sensing":{"currentUnits":"%s","polarity":"%s","polaritySource":"%s","statusTrust":"%s","confidence":"%s","ccDir":"%s"}' \
         "$units" "$polarity" "$psrc" "$trust" "$conf" "$ccdir"
-      printf ',"switch":{"locked":"%s","userLocked":%s,"measuredClass":"%s"}' \
-        "$(_se_esc "${chargingSwitch[*]-}")" "$userLocked" "$mclass"
+      printf ',"switch":{"locked":"%s","userLocked":%s,"measuredClass":"%s",%s}' \
+        "$(_se_esc "${chargingSwitch[*]-}")" "$userLocked" "$mclass" "$(_se_effective_switch)"
       printf '}\n'
     } > "$t" 2>/dev/null && mv -f "$t" "$f" 2>/dev/null
     # never leave a half-built temp behind if the build or the rename failed

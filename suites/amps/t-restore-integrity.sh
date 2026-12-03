@@ -146,10 +146,15 @@ _os(){ ( rd1(){ echo "${REF:-0}"; }
 # therefore either skipped by the label check or "confirmed" by hammering one node that cannot hold
 # alone. Execute the real function against two fake nodes and require every triplet on every hit.
 rd(){ cat "$1" 2>/dev/null; }
-_fgv=$(sed -n '/^fstress_verdict(){/,/^}/p' "$AMPS")
+_fgv=$(sed -n '/^fstress_verdict(){/,/^fstress_thermal(){/{ /^fstress_thermal()/!p; }' "$AMPS")
 _fgt=$(sed -n '/^fstress_thermal(){/,/^}/p' "$AMPS")
 _fgd=$(sed -n '/^list_drop(){/,/^finalist_stress(){/p' "$AMPS" | sed '$d')
 _fgs=$(sed -n '/^finalist_stress(){/,/^note_for(){/p' "$AMPS" | sed '$d')
+# Bind the production sampler to the fixture's physical charging signal.
+BLINDV=0; TEMPF=
+now(){ echo 0; }; read_st(){ echo Charging; }
+med_cur(){ [ "$(chg_now)" = 1 ] && echo -1000000 || echo 0; }
+is_charging(){ [ "$1" = -1000000 ] && echo 1 || echo 0; }
 _fgw=${TMPDIR:-/data/local/tmp}/tfg.$$
 rm -rf "$_fgw" 2>/dev/null; mkdir -p "$_fgw/battery" "$_fgw/bk" 2>/dev/null
 printf '50\n' > "$_fgw/battery/capacity"; printf '9\n' > "$_fgw/a"; printf '9\n' > "$_fgw/b"
@@ -158,14 +163,14 @@ _fgr=$( ( eval "$_fgv"; eval "$_fgs"
           REASSERT=; STUCKS=; RESUMES=; LEVELOK=; le_enf=; LVL_BY_ACC=0
           read1(){ sed -n '1p' "$1" 2>/dev/null; }; san(){ printf '%s' "$1"; }
           snap_add(){ :; }; recover_online(){ :; }; stop_check(){ :; }; over(){ return 1; }
-          fstress_thermal(){ return 1; }; chg_now(){ echo 0; }; log(){ :; }; sleep(){ :; }
+          fstress_thermal(){ return 1; }; chg_now(){ [ "$(read1 "$_fgw/a")/$(read1 "$_fgw/b")" = 9/9 ] && echo 1 || echo 0; }; log(){ :; }; sleep(){ :; }
           wr(){ printf '%s\n' "$2" > "$1"; printf '%s=%s\n' "${1##*/}" "$2" >> "$_fgw/writes"; }
           finalist_stress pair-combo "$_fgw/a 9 0 $_fgw/b 9 0" cut >/dev/null 2>&1
           printf '%s/%s/%s/%s' "$(grep -c '^a=0$' "$_fgw/writes" 2>/dev/null)" "$(grep -c '^b=0$' "$_fgw/writes" 2>/dev/null)" "$(read1 "$_fgw/a")" "$(read1 "$_fgw/b")" ) 2>/dev/null)
 rm -rf "$_fgw" 2>/dev/null
-[ "$_fgr" = 3/3/9/9 ] \
+[ "$_fgr" = 4/4/9/9 ] \
   && ok "finalist stress hammers and restores every node in a grouped switch" \
-  || no "grouped finalist stress result=$_fgr (want 3/3/9/9; one-node stress can falsely confirm a group)"
+  || no "grouped finalist stress result=$_fgr (want 4/4/9/9; one-node stress can falsely confirm a group)"
 
 # A Mi A3 charge_control_limit reports every write faithfully, but its sibling `_max=6` identifies
 # it as the kernel thermal mitigation level. It must be discarded before any OFF write, not after a
@@ -180,7 +185,7 @@ _fgtm=$( ( eval "$_fgv"; eval "$_fgt"; eval "$_fgd"; eval "$_fgs"
            read1(){ sed -n '1p' "$1" 2>/dev/null; }; snap_add(){ :; }; log(){ :; }; over(){ return 1; }
            finalist_stress charge_control_limit=6 "$_fgw/charge_control_limit 0 6" native-level >/dev/null 2>&1; _rc=$?
            [ "$_rc" = 1 ] && [ "$(read1 "$_fgw/charge_control_limit")" = 0 ] && [ -z "$BYPASS$BYPASS_HELD$ADDLINES$LEVELOK$le_enf" ] \
-             && case "|$STUCKS|" in *'|charge_control_limit=6|'*) echo OK;; esac ) 2>/dev/null)
+             && [ -z "$STUCKS$RESUMES" ] && case "|$REASSERT|" in *'|charge_control_limit=6|'*) echo OK;; esac ) 2>/dev/null)
 [ "$_fgtm" = OK ] \
   && ok "kernel thermal-level finalists (_max=1..10) are discarded before writing" \
   || no "Mi A3 thermal-level finalist was not fully discarded (result=$_fgtm)"

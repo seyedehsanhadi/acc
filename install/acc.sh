@@ -47,6 +47,7 @@ daemon_ctrl() {
 
     stop)
       if $isRunning; then
+        touch $TMPDIR/.stopped-by-user 2>/dev/null || :
         . $execDir/release-lock.sh
         print_stopped
         return 0
@@ -193,13 +194,11 @@ test_charging_switch_() {
     || echo "${chargingSwitch[@]-}"
 
   echo "chargingSwitch=($*)" > $TMPDIR/.sw
-  flip_sw off
-
-  [ $? -eq 2 ] && {
-    flip_sw on
+  if ! flip_sw off; then
+    flip_sw on 2>/dev/null || :
     switch_fails
     return 10
-  }
+  fi
 
   ${blacklisted:-false} && {
     # rc23c: put the switch BACK before bailing out. This returned with the OFF value still applied,
@@ -330,6 +329,7 @@ parse_switches() {
 
 rollback() {
   if [[ ".${*-}" != *v* ]]; then
+    [ -f $dataDir/backup/module.prop ] || { echo "No backup in $dataDir/backup; nothing changed." >&2; exit 1; }
     print_wait
     for i in $execDir/*; do
       [[ $i = */system ]] || rm -rf $i
@@ -542,22 +542,8 @@ case "${1-}" in
     esac
   ;;
 
-  --vfloat)
-    case "${2-}" in
-      off)   touch $dataDir/.vfloat-off 2>/dev/null || :
-             echo "Voltage float OFF. If it is active now, ACC releases it within 30 seconds.";;
-      on)    rm -f $dataDir/.vfloat-off 2>/dev/null || :
-             echo "Voltage float ON (the default). It engages only if the normal hold drains the battery while plugged in.";;
-      reset) rm -f $dataDir/.vfloat-off $dataDir/.vfloat-bad 2>/dev/null || :
-             echo "Voltage float ON and allowed again on this phone.";;
-      ''|status)
-             if [ -f $dataDir/.vfloat-off ]; then echo off
-             elif [ -f $dataDir/.vfloat-bad ]; then echo "off on this phone: $(cat $dataDir/.vfloat-bad 2>/dev/null) (acc --vfloat reset allows it again)"
-             elif [ -f $dataDir/.vfloat-stock ]; then echo "on, active now"
-             else echo "on, not active"; fi
-             if [ -s $dataDir/logs/vfloat.log ]; then echo "last:" >&2; tail -n 3 $dataDir/logs/vfloat.log >&2; fi;;
-      *)     echo "usage: acc --vfloat [on|off|reset]   (no argument prints the current state)" >&2; exit 2;;
-    esac
+  --hold-auto|--vfloat|--hold-test)
+    echo 'removed in test62'
   ;;
 
   --fcguard)
@@ -569,6 +555,21 @@ case "${1-}" in
       ''|status)
              if [ -f $dataDir/.fcguard-off ] || [ -f /dev/.vr25/acc/.fcguard-off ]; then echo off; else echo on; fi;;
       *)     echo "usage: acc --fcguard [on|off]   (no argument prints the current setting)" >&2; exit 2;;
+    esac
+  ;;
+
+  --cdthr-preset)
+    case "${2-}" in
+      on)    touch $dataDir/.cdthr-preset 2>/dev/null || :
+             echo "Throttle preset ON. Before each plug ACC sets the strongest fast-charge throttle step this battery can take without crossing its learned fast-charge voltage ceiling.";;
+      off)   rm -f $dataDir/.cdthr-preset 2>/dev/null || :
+             echo "Throttle preset OFF (the default).";;
+      reset) rm -f $dataDir/.cdthr-ceiling $dataDir/.cdthr-r $dataDir/.cdthr-steps 2>/dev/null || :
+             echo "Forgot the learned fast-charge ceiling, battery resistance and throttle step currents.";;
+      ''|status)
+             if [ -f $dataDir/.cdthr-preset ]; then echo on; else echo off; fi
+             for _f in ceiling r steps; do [ -s $dataDir/.cdthr-$_f ] && { echo "$_f:"; cat $dataDir/.cdthr-$_f; }; done;;
+      *)     echo "usage: acc --cdthr-preset [on|off|reset]   (no argument prints the setting and what was learned)" >&2; exit 2;;
     esac
   ;;
 
@@ -629,10 +630,11 @@ case "${1-}" in
   -d|--disable)
     shift
     ${verbose:-true} || exec > /dev/null
+    if [ $# -gt 0 ]; then case $1 in *[!0-9]*) ;; ?*) _a=$1; shift; set -- $_a% "$@";; esac; _a=${1%[%hms]}; _a=${_a%m[vV]}; case $_a in ''|*[!0-9]*) echo "Invalid argument: $1 (use #%, #s, #m, #h or #mv)" >&2; exit 2;; esac; fi
     _dStopped=false
     ! daemon_ctrl stop > /dev/null || { print_stopped; _dStopped=true; }
    . $execDir/acquire-lock.sh
-    disable_charging "$@"
+    disable_charging "$@" || { _r=$?; if $_dStopped; then true > $TMPDIR/${id}.lock 2>/dev/null || :; exec 4>&- 2>/dev/null || :; $TMPDIR/accd $config; fi; exit $_r; }
     [ $# -gt 0 ] || ! $_dStopped || touch $TMPDIR/.d-stopped 2>/dev/null || :
   ;;
 
@@ -644,6 +646,7 @@ case "${1-}" in
   -e|--enable)
     shift
     ${verbose:-true} || exec > /dev/null
+    if [ $# -gt 0 ]; then case $1 in *[!0-9]*) ;; ?*) _a=$1; shift; set -- $_a% "$@";; esac; _a=${1%[%hms]}; _a=${_a%m[vV]}; case $_a in ''|*[!0-9]*) echo "Invalid argument: $1 (use #%, #s, #m, #h or #mv)" >&2; exit 2;; esac; fi
     _eRestart=false
     ! daemon_ctrl stop > /dev/null || { print_stopped; _eRestart=true; }
     [ ! -f $TMPDIR/.d-stopped ] || _eRestart=true
@@ -722,16 +725,6 @@ case "${1-}" in
     done
     case ${cap:-100} in ''|*[!0-9]*) cap=100;; esac
 
-    # A CANCEL, because a restart is no longer one.
-    #
-    # Until accd learned to re-adopt the throwaway, restarting the daemon was the de-facto way out
-    # of a one-time charge -- by accident, and silently, which is the bug that made this necessary.
-    # Now that the mode survives a restart, taking that away without replacing it would leave a
-    # mistyped `acc -f 100` undoable short of a reboot or actually reaching 100%.
-    #
-    # 0 is the natural spelling: it is the one value the range check below already refuses, so no
-    # existing usage changes meaning. Removing the marker is the whole of it -- the daemon reloads
-    # the real config on the next line, exactly as the restore hook does when the target is met.
     if [ "$cap" = 0 ]; then
       rm -f $TMPDIR/.acc-f-config 2>/dev/null || :
       echo "One-time charge cancelled; your configured limits apply again."
@@ -851,6 +844,7 @@ case "${1-}" in
     mAh=${2-}
 
     [ -n "$mAh" ] || { echo "${0##*/} $1 <mAh>"; exit; }
+    case $mAh in *[!0-9]*|0*) echo "!"; exit;; esac
     [ -n "$counter" ] || { echo "!"; exit; }
     # charge_counter is SIGNED on some gauges, and a negative one broke every check downstream: it
     # is "less than 10000" so it never got divided to mAh, and the final -le 99 test passes for any
@@ -932,7 +926,7 @@ case "${1-}" in
   ;;
 
   -sr)
-    set_prop_ --reset "$@"
+    set_prop_ --reset ${2-}
   ;;
 
   -ss)
@@ -944,6 +938,21 @@ case "${1-}" in
       f|find)
         # run the switch finder (AMPS), the same engine AccA's "Find my switch" calls
         shift
+        for _a in "$@"; do
+          case $_a in
+            --quick|--fast|--deep|--complete|--all|--unplug|--accurate|--unknown|--probe|--selftest|--version) ;;
+            *)
+              case $_a in -h|--help) ;; *) echo "Unknown option: $_a" >&2;; esac
+              echo "Usage: acc -ss f [--quick | --deep | --deep --unplug] [--unknown]"
+              echo "  --quick           Quick scan, about 2 to 5 min (the default)"
+              echo "  --deep            Deep scan: tests every switch and lists all, about 5 to 15 min"
+              echo "  --deep --unplug   Highest accuracy: Deep scan that asks you to unplug, about 10 to 20 min"
+              echo "  --unknown         Also search control files no list knows about (slowest)"
+              case $_a in -h|--help) exit 0;; esac
+              exit 2
+            ;;
+          esac
+        done
         _amps=
         for _a in $execDir/acc-compat.sh /data/adb/vr25/acc/acc-compat.sh \
                   /data/adb/modules/acc/acc-compat.sh; do
@@ -1048,6 +1057,7 @@ case "${1-}" in
       for _pf in /sys/class/power_supply/*/online /sys/class/power_supply/*/present; do
         [ -f "$_pf" ] || continue
         case "$_pf" in */battery/*|*/bms/*|*maxfg*|*fuelgauge*) continue;; esac
+        case "$_pf" in */present) present_node "$_pf" && return 0; continue;; esac
         _pv=; { read -r _pv < "$_pf"; } 2>/dev/null || :
         [ "$_pv" = 1 ] && return 0
       done
@@ -1068,7 +1078,7 @@ case "${1-}" in
         cat $TMPDIR/ch-switches $_parsed 2>/dev/null > $parsed \
           && awk '!seen[$0]++' $parsed | sed 's/ $//; /^$/d' > $TMPDIR/ch-switches
       fi
-      cp -f $logF $logF_ 2>/dev/null
+      cp -f $logF $logF_ 2>/dev/null || :
       # rc23: start-stop-daemon DOES NOT EXIST on Android. It is a Debian/busybox tool, and this
       # line returned 127 on both test phones -- so `acc -t` has never restored the daemon it
       # stopped, on any phone lacking it. The script then exits and the user is left uncapped with
@@ -1228,7 +1238,7 @@ case "${1-}" in
 
     . $execDir/read-ch-curr-ctrl-files-p2.sh
     echo
-    echo _STI=$_STI
+    echo _STI=${_STI:-35}
     { echo versionCode=$(sed -n s/versionCode=//p $execDir/module.prop 2>/dev/null || :)
     echo
     grep . */online
@@ -1307,59 +1317,8 @@ case "${1-}" in
   ;;
 
   -u|--upgrade)
-    shift
-    array[0]=
-    reference=
-
-    for i; do
-      array+=("$i")
-      case "$i" in
-        -c|--changelog)
-        ;;
-        -f|--force)
-        ;;
-        -n|--non-interactive)
-        ;;
-        *)
-          unset array[$((${#array[@]}-1))]
-          reference="$i"
-        ;;
-      esac
-    done
-    test ${#array[@]} -lt 2 || unset array[0]
-
-    test -n "$reference" || {
-      grep -Eq '^version=.*-(beta|dev|rc)' $execDir/module.prop \
-        && reference=dev \
-        || reference=main   # this fork has main and dev; "master" has never existed here
-    }
-
-    ! test -f /data/adb/vr25/bin/curl || {
-      test -x /data/adb/vr25/bin/curl \
-        || chmod -R 0755 /data/adb/vr25/bin
-    }
-
-    dl() {
-      if [ ".${1-}" != .wget ] && i=$(which curl) && [ ".$(head -n 1 ${i:-//} 2>/dev/null || :)" != ".#!/system/bin/sh" ]; then
-        curl --help | grep '\-\-dns\-servers' >/dev/null && dns="--dns-servers 9.9.9.9,1.1.1.1" || dns=
-        # Verified TLS by default. This downloads a script that is then RUN AS ROOT with no checksum
-        # and no signature, so --insecure handed a network attacker root on the device. The wget
-        # fallback below is unchanged; a device that genuinely cannot verify can pass -k to
-        # install-online.sh, where the opt-out now lives.
-        curl $dns --progress-bar -Lo \
-          $TMPDIR/install-online.sh https://raw.githubusercontent.com/seyedehsanhadi/acc/dev/install-online.sh || dl wget
-      else
-        PATH=${PATH#*/busybox:} /dev/.vr25/busybox/wget -O $TMPDIR/install-online.sh \
-          https://raw.githubusercontent.com/seyedehsanhadi/acc/dev/install-online.sh
-      fi
-    }
-
-    dl
-    trap - EXIT
-    set +eu
-    installDir=$(readlink -f $execDir)
-    installDir=${installDir%/*}
-    . $TMPDIR/install-online.sh "${array[@]}" %$installDir% $reference
+    print_upgrade_retired
+    exit 1
   ;;
 
   -U|--uninstall)
@@ -1374,7 +1333,7 @@ case "${1-}" in
       read ans
       [ .$ans = .yes ] || exit 0
     }
-    /system/bin/sh $execDir/uninstall.sh
+    /system/bin/sh $execDir/uninstall.sh || exit $?
     echo "✅"
   ;;
 
@@ -1412,6 +1371,7 @@ case "${1-}" in
   # 24/7 logs: logcat, pstore/panic, DropBox crash/anr, tombstones, ANR, thermal, bootreason) + a
   # manifest of what was/wasn't captured. Nothing runs in the background; this only executes on demand.
   # `--diag --sample` adds a 20s live read. Both CLI users and AccA call the same collector.
+
   --diag|--diagnostics|-G)
     shift
     /system/bin/sh $execDir/diag-collect.sh "$@"
@@ -1458,8 +1418,7 @@ case "${1-}" in
     _bad=$1
     echo "Unknown command: $_bad" >&2
     . $execDir/print-help.sh
-    shift
-    print_help_ "$@"
+    print_help_
     echo "Unknown command: $_bad. Run 'acc --help' for the command list." >&2
     exit 2
   ;;

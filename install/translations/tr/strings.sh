@@ -89,7 +89,7 @@ Kullanım
 
   accd,  acc/daemon durumunu yazdır (çalışıyor veya çalışmıyor)
 
-  acc [pause_capacity/millivolts [resume_capacity/millivolts, varsayılan: pause_capacity/millivolts - 5%/50mV]]
+  acc [pause_capacity/millivolts [resume_capacity/millivolts, varsayılan: pause_capacity/millivolts - 5%/150mV]]
     e.g.,
       acc 75 70
       acc 80 (resume_capacity 80% - 5 yapılır)
@@ -174,7 +174,7 @@ Options
 
   -le   Same as -l -e
 
-  -n|--notif [["STRING" (default: ":)")] [USER ID (default: 2000 (shell))]]   Android bildirimi; her sistemde çalışmayabilir
+  -n|--notif ["STRING" (default: ":)")]   Android bildirimi; her sistemde çalışmayabilir
     e.g., acc -n "Hello, World!"
 
   -p|--parse [<base file> <file to parse>] | <file to parse>]   Şarj portlarını hızlıca bulmaya yardımcı olur, herhangi bir cihaz için
@@ -275,17 +275,9 @@ listesine ekle
   -T|--logtail   accd loglarını görüntüle (tail -F)
     e.g., acc -T
 
-  -u|--upgrade [-c|--changelog] [-f|--force] [-k|--insecure] [-n|--non-interactive]   Online güncelleme/sürüm düşürme
-    e.g.,
-      acc -u dev (en son versiyona güncelle)
-      acc -u (bulunulan (branch)'teki son versiyona güncelle)
-      acc -u master^1 -f (bir önceki versiyon)
-      acc -u -f dev^2 (iki versiyon öncesi)
-      acc -u v2020.4.8-beta --force (güncelleme/sürümü düşürmeyi zorla -> v2020.4.8-beta)
-      acc -u -c -n (eğer güncelleme varsa, versiyon numarasını yazdır ve changelog(değişimler) linkini göster)
-      acc -u -c (same as above, but with install prompt)
+  -u|--upgrade   Nasıl güncelleneceğini gösterir: root yöneticisindeki Güncelle düğmesi veya sürüm zip dosyasıyla acc -F
 
-  -U|--uninstall   acc ve AccA 'yı tamamen kaldır
+  -U|--uninstall [a]   acc ve dosyalarını tamamen kaldırır (AccA uygulaması kalır); "a" ile onay sormaz
     e.g., acc -U
 
   -v|--version   acc versiyon ve versiyon kodunu yazdır
@@ -305,8 +297,8 @@ listesine ekle
   2. Yanlış syntax
   3. Eksik busybox binary
   4. root olarak çalışmıyor
-  5. Güncelleme mevcut ("--upgrade")
-  6. Güncelleme yok ("--upgrade")
+  5. Güncelleme mevcut (yalnızca yükleyiciler)
+  6. Güncelleme yok (yalnızca yükleyiciler)
   7. Şarjı devre dışı bırakılamadı.
   8. Daemon zaten çalışıyor ("--daemon start")
   9. Daemon çalışmıyor ("--daemon" and "--daemon stop")

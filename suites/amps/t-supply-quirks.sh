@@ -62,10 +62,16 @@ check test "$(command cat "$W/usb/apsd_rerun")" = untouched
 _RESTORING=1
 check refuses wr "$W/usb/apsd_rerun" 0
 check snap_add "$W/usb/apsd_rerun"
-check test ! -s "$SNAP"
+check refuses grep -qF "$W/usb/apsd_rerun" "$SNAP"
 echo 5000000 > "$W/usb/voltage_now"; echo 0 > "$W/usb/current_now"
 check refuses charge_redetect_safe "$W"
 echo USB_DCP > "$W/usb/real_type"
+_se_pack_flow(){ echo "$FLOW"; }
+FLOW=charging
+check refuses charge_redetect_safe "$W"
+FLOW=unknown
+check refuses charge_redetect_safe "$W"
+FLOW=drain
 check charge_redetect_safe "$W"
 echo 800000 > "$W/usb/current_now"
 check refuses charge_redetect_safe "$W"
@@ -91,7 +97,7 @@ mkdir -p "$W/battery" "$W/main" "$W/debug/pmic-votable/FCC_MAIN"
 echo 4 > "$W/battery/charge_control_limit"; echo 6 > "$W/battery/charge_control_limit_max"
 check refuses wr "$W/battery/charge_control_limit" 0
 check test "$(cat "$W/battery/charge_control_limit")" = 4
-check snap_add "$W/battery/charge_control_limit"
+check refuses snap_add "$W/battery/charge_control_limit"
 check refuses grep -qF "$W/battery/charge_control_limit" "$SNAP"
 echo 100 > "$W/battery/charge_control_limit_max"
 check wr "$W/battery/charge_control_limit" 80
@@ -99,7 +105,7 @@ echo 3000000 > "$W/battery/constant_charge_current_max"
 echo 500000 > "$W/main/constant_charge_current_max"
 : > "$W/debug/pmic-votable/FCC_MAIN/status"
 check refuses wr "$W/main/constant_charge_current_max" 0
-check snap_add "$W/main/constant_charge_current_max"
+check refuses snap_add "$W/main/constant_charge_current_max"
 check refuses grep -qF "$W/main/constant_charge_current_max" "$SNAP"
 check wr "$W/battery/constant_charge_current_max" 0
 rm "$W/debug/pmic-votable/FCC_MAIN/status"

@@ -68,9 +68,11 @@ sed -n '/^wr()/,/^}/p' "$AMPS" | grep -q '_RESTORING' \
   || no "  wr() does not consult _RESTORING, so the flag is decorative"
 
 # ---- L1055: do not report failures the repair already fixed -------------------------------------------
-grep -qE '\-gt 0 \] && \[ -s "\$SNAP" \]' "$AMPS" \
-  && ok "the readback-failure report is gated on there being failures AND a snapshot" \
-  || no "the stale-failure gate is gone - a value icl_repair already fixed can still be announced as a failure"
+_verify=$(sed -n '/^restore(){/,/^trap restore EXIT/p' "$AMPS" | grep -n 'restore_verify' | tail -1 | cut -d: -f1)
+_handoff=$(sed -n '/^restore(){/,/^trap restore EXIT/p' "$AMPS" | grep -n 'ACC_WAS.*for c' | head -1 | cut -d: -f1)
+[ -n "$_verify" ] && [ -n "$_handoff" ] && [ "$_verify" -lt "$_handoff" ] \
+  && ok "full verification follows recovery and precedes policy handoff" \
+  || no "restoration verification is missing or contaminated by policy handoff"
 
 # ---- L1148: the SAFE MODE banner must tell the truth ---------------------------------------------------
 # The fix reworded it: unknown/vendor/learned nodes ARE written, behind the safety deny-list.

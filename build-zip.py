@@ -29,7 +29,7 @@ REPO = os.path.dirname(os.path.abspath(__file__))
 EXCLUDE_NAMES = {
     'build.sh', 'build.bat', 'build-zip.py', 'push.sh', 'push.bat',
     'check-syntax.sh', 'check-syntax.bat', 'obs.sh', 'probe-scheduler.sh',
-    'acc-hardtest.sh', 'bt-test.sh',
+    'acc-hardtest.sh', 'bt-test.sh', 'install-online.sh',
     'AMPS-CHANGELOG.md', 'CHANGES-rc20-to-rc21.md',
 }
 EXCLUDE_PREFIX = ('HANDOFF-', 'FIX-PLAN-', 'CHANGES-')

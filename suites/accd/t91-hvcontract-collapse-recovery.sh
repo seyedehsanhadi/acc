@@ -106,7 +106,11 @@ else
     ( set +u
       W=${TMPDIR:-/data/local/tmp}/t91box; rm -rf $W; mkdir -p $W || exit 1
       TMPDIR=$W
-      mkdir -p $W/usb
+      mkdir -p $W/usb $W/battery
+      # The physical collapse requires a draining pack, not input telemetry alone.
+      currFile=$W/battery/current_now; battStatus=$W/battery/status
+      battCapacity=$W/battery/capacity; ampFactor=1000000; _DPOL=+
+      echo 516968 > "$currFile"; echo Discharging > "$battStatus"
       # A real plug delivers amps before it collapses, and that high reading is what proves the node
       # is microamps. Without it the reader cannot classify a small value and correctly declines to
       # call the supply dead - so the fixture must charge first, exactly as the hardware does.

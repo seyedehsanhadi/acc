@@ -12,6 +12,7 @@ W=${W:-/data/local/tmp/t-boot-keep}
 
 case_run() {
   rm -rf $W; mkdir -p $W/x $W/d $W/t; : > $W/out
+  [ "${3-}" != 1 ] || : > $W/t/.stopped-by-user
   : > $W/x/setup-busybox.sh
   echo 'echo killed >> '"$W"'/out' > $W/x/release-lock.sh
   {
@@ -33,4 +34,17 @@ r=$(case_run 0 0)
 case "$r" in *started*) ok "boot run with no daemon: starts one";; *) no "boot run did not start a daemon: $r";; esac
 r=$(case_run 1 1)
 case "$r" in killed*started*) ok "explicit restart after boot: still kills and restarts";; *) no "restart path broken: $r";; esac
+r=$(case_run 0 0 1)
+case "$r" in "") ok "late boot run after a user stop this boot: daemon stays stopped";; *) no "late boot run restarted a daemon the user stopped: $r";; esac
+r=$(case_run 1 0 1)
+case "$r" in *started*) ok "explicit start after a user stop: still starts";; *) no "explicit start blocked by the stop marker: $r";; esac
+
+S=${ROOT:-$ARM/..}/install
+[ -f "$S/acca.sh" ] || S=$ARM
+awk '/^    stop\)/{f=1} f&&/stopped-by-user/{print "y"; exit} f&&/;;/{exit}' "$S/acca.sh" | grep -q y \
+  && ok "acca -D stop records the user stop" || no "acca -D stop does not record the user stop"
+awk '/^    stop\)/{f=1} f&&/stopped-by-user/{print "y"; exit} f&&/;;/{exit}' "$S/acc.sh" | grep -q y \
+  && ok "acc -D stop records the user stop" || no "acc -D stop does not record the user stop"
+sed -n '1,15p' "$S/accd.sh" | grep -q 'rm -f .*stopped-by-user' \
+  && ok "every daemon start clears the user stop" || no "a daemon start leaves the user stop behind"
 fin

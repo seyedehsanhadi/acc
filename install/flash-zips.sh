@@ -87,6 +87,7 @@ case "$zipFiles" in
 esac
 
 
+rc=0
 for zipFile in $zipFiles; do
 
   zipFile="$(_s "$zipFile")"
@@ -109,6 +110,7 @@ for zipFile in $zipFiles; do
   # on failure: next or abort
   e=$?
   [ $e -ne 0 ] && {
+    rc=$e
 printf "
 $zipFile: *exit $e*
 > $zipFile.log
@@ -124,4 +126,4 @@ Exit: CTRL-C
 
 done
 
-exit $?
+exit $rc

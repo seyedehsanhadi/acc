@@ -9,6 +9,7 @@ _dev=/data/adb/vr25/acc-data/logs/daemon-events.log
 [ "$(wc -l < $_dev 2>/dev/null || echo 0)" -lt 400 ] 2>/dev/null || { tail -200 $_dev > $_dev.$$ && mv -f $_dev.$$ $_dev; } 2>/dev/null || :
 echo "$(date +%s) $(date +%F_%T) start pid=$$ args=[${*:-}] ver=$(sed -n s/versionCode=//p $execDir/module.prop 2>/dev/null) boot_s=$(cut -d. -f1 /proc/uptime)" >> $_dev 2>/dev/null || :
 rm -f $TMPDIR/.handover 2>/dev/null || :
+rm -f $TMPDIR/.stopped-by-user 2>/dev/null || :
 
 
 # rc21: the daemon runs under `set -u`, so touching an unset variable is fatal -- and these come
@@ -56,17 +57,17 @@ if ! $_INIT; then
     # observed attached during this session; an idle wireless node proves nothing.
     if present; then
       for i in ${_presentF:-}; do
-        # Samsung's wireless receiver can stay present after unplug; it is not transition evidence.
-        [ "$i" != wireless/present ] || [ ! -f battery/batt_slate_mode ] || continue
-        v=; { read -r v < "$i"; } 2>/dev/null || :
-        [ "$v" = 1 ] || continue
+        present_node $i || continue
         case " ${_oncePresentF:-} " in *" $i "*) ;; *) _oncePresentF="${_oncePresentF:-} $i";; esac
       done
       return 1
     fi
+    # A node that still reads 1 but no longer passes present_node (duchamp's usb/present at 0V, a
+    # Samsung slate receiver) is detached; only an unreadable node keeps the target.
     for i in ${_oncePresentF:-}; do
+      present_node $i && return 1
       v=; { read -r v < "$i"; } 2>/dev/null || :
-      [ "$v" = 0 ] || return 1
+      case "$v" in 0|1) ;; *) return 1;; esac
       seen=true
     done
     # Without physical evidence, keep the requested target. Cancel/restart still works.
@@ -226,6 +227,29 @@ if ! $_INIT; then
   }
 
 
+  _thermal_trace() {
+    # Record predicate transitions, not every poll; these are decisions, not physical proof.
+    local _key=
+    local _old= _up=? _rest= _file=${dataDir:-}/logs/thermal-decisions.log
+    case "$1" in
+      hysteresis) _old=${_THERM_TRACE_HOLD-};;
+      max-guard) _old=${_THERM_TRACE_GUARD-};;
+      *) return 0;;
+    esac
+    # Exclude changing temperature from the key: retain exact readings at transitions.
+    _key="$3|${temperature[1]-}|${temperature[2]-}|${mtReached:-false}"
+    [ "$_old" != "$_key" ] || return 0
+    [ -n "${dataDir:-}" ] && [ -d "$dataDir/logs" ] || return 0
+    read -r _up _rest < /proc/uptime 2>/dev/null || :
+    printf 'epoch=%s up=%s pid=%s predicate=%s source=%s temp_deci_c=%s max_c=%s resume_c=%s latched=%s result=%s\n' \
+      "$(date +%s)" "$_up" "$$" "$1" "${temp:-unknown}" "$2" "${temperature[1]-}" "${temperature[2]-}" "${mtReached:-false}" "$3" >> "$_file" 2>/dev/null || return 0
+    case "$1" in hysteresis) _THERM_TRACE_HOLD=$_key;; max-guard) _THERM_TRACE_GUARD=$_key;; esac
+    if [ "$(wc -l < "$_file" 2>/dev/null)" -gt 200 ] 2>/dev/null; then
+      tail -n 100 "$_file" > "$_file.tmp" 2>/dev/null && mv -f "$_file.tmp" "$_file" 2>/dev/null || :
+    fi
+    return 0
+  }
+
   _temp_hold() {
     # rc22: true only when the pack is PROVABLY at or above max_temp, i.e. a thermal pause is in
     # force and charging must NOT be turned back on.
@@ -250,11 +274,17 @@ if ! $_INIT; then
     # as soon as the pack cools. The one case where no daemon remains -- `acc -D stop` while hot --
     # already behaves this way for capacity (see the EXIT trap), where leaving the switch held and
     # letting a replug clear it is the documented, safer trade-off.
-    local _th=
+    local _th= _result=1
     case ${temperature[1]-} in ''|*[!0-9]*) return 1;; esac
     _th=$(temperature_now)
     case ${_th:-x} in ''|*[!0-9-]*) return 1;; esac
-    [ "$_th" -ge $(( ${temperature[1]} * 10 )) ] 2>/dev/null
+    if [ "$_th" -ge $(( ${temperature[1]} * 10 )) ] 2>/dev/null; then
+      _result=0
+      command -v _thermal_trace >/dev/null && _thermal_trace max-guard "$_th" hold || :
+    else
+      command -v _thermal_trace >/dev/null && _thermal_trace max-guard "$_th" free || :
+    fi
+    return "$_result"
   }
 
   _temp_shutdown_check() {
@@ -373,9 +403,15 @@ if ! $_INIT; then
     case ${_t:-x} in ''|*[!0-9-]*) return 1;; esac
     if [ $_t -ge $(( ${temperature[1]} * 10 )) ]; then
       mtReached=true
+      command -v _thermal_trace >/dev/null && _thermal_trace hysteresis "$_t" hold || :
       return 0
     fi
-    $mtReached && [ $_t -gt $(( ${temperature[2]} * 10 )) ]
+    if $mtReached && [ $_t -gt $(( ${temperature[2]} * 10 )) ]; then
+      command -v _thermal_trace >/dev/null && _thermal_trace hysteresis "$_t" hold || :
+      return 0
+    fi
+    command -v _thermal_trace >/dev/null && _thermal_trace hysteresis "$_t" free || :
+    return 1
   }
 
 
@@ -607,15 +643,12 @@ if ! $_INIT; then
         # warnings
         ! $shutdownWarnings || {
           if [ ${capacity[0]} -gt 3000 ]; then
-            ! [ $(grep -o '^..' $voltNow) -eq $(( ${capacity[0]%??} + 1 )) ] \
-              || ! notif "⚠️ WARNING: ~100mV to auto shutdown, plug the charger!" \
-                || sleep ${loopDelay[1]}
+            [ $(grep -o '^..' $voltNow) -gt $(( ${capacity[0]%??} + 1 )) ] \
+              || { notif "⚠️ WARNING: ~100mV to auto shutdown, plug the charger!" || :; shutdownWarnings=false; sleep ${loopDelay[1]}; }
           else
-            ! [ $(batt_cap) -eq $(( ${capacity[0]} + 5 )) ] \
-              || ! notif "⚠️ WARNING: 5% to auto shutdown, plug the charger!" \
-                || sleep ${loopDelay[1]}
+            [ $(batt_cap) -gt $(( ${capacity[0]} + 5 )) ] \
+              || { notif "⚠️ WARNING: 5% to auto shutdown, plug the charger!" || :; shutdownWarnings=false; sleep ${loopDelay[1]}; }
           fi
-          shutdownWarnings=false
         }
         # action
         # rc21: AT MOST ONE low-battery shutdown per discharge episode.
@@ -720,12 +753,12 @@ if ! $_INIT; then
     exitCode=$?
     $persistLog && set +eu || set +eux
     rm $TMPDIR/.forceoff* 2>/dev/null
+    echo accd 2>/dev/null > /sys/power/wake_unlock || :
     trap - EXIT
     [ -n "$1" ] && exitCode=$1
     echo "$(date +%s) $(date +%F_%T) exit pid=$$ code=$exitCode" >> $dataDir/logs/daemon-events.log 2>/dev/null || :
     [ -n "$2" ] && print "$2"
     command -v _cdthr_release >/dev/null 2>&1 && _cdthr_release now || :
-    command -v vfloat_restore >/dev/null 2>&1 && vfloat_restore "daemon stopped" || :
     $persistLog || exec > /dev/null 2>&1
     # rc19: reset Android's battery overrides only if something actually set them (marker),
     # instead of unconditionally. rc20 CRITICAL: the marker is .dsys-override, written by
@@ -776,6 +809,7 @@ if ! $_INIT; then
 
     # source config & set discharge polarity
     set_dp
+    _resume_check
 
     if not_charging; then
       unsolicitedResumes=0
@@ -956,13 +990,13 @@ if ! $_INIT; then
 
     else
 
-      if $rebootResume && _le_resume_cap && [ $(temp_now) -lt $(( ${temperature[1]} * 10 )) ]; then
+      if $rebootResume && present && _le_resume_cap && [ $(temp_now) -lt $(( ${temperature[1]} * 10 )) ]; then
         # LOOP-GUARD (rc15): only reboot if we haven't already burned our attempts -- a resume that
         # never works must not reboot the phone forever. After the cap, warn instead of rebooting.
         if _reboot_resume_allowed; then
           notif "⚠️ System will reboot in 60 seconds to re-enable charging! Run \"accd.\" to abort." || :
           sleep 60
-          ! not_charging || {
+          ! not_charging || ! present || {
             /system/bin/reboot || reboot
           }
         else
@@ -1081,12 +1115,21 @@ if ! $_INIT; then
     [ -n "${temp:-}" ] && { read _fq < "$temp" 2>/dev/null || :; }
     _fm=; { read -r _fx; read -r _fx; read -r _fx _fx _fm _fx; } < /proc/timer_list 2>/dev/null || :
     case "${_fm:-x}" in *[!0-9]*) _fm=;; *) [ ${#_fm} -gt 9 ] && _fm=${_fm%?????????} || _fm=0;; esac
-    { printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s 2>/dev/null)" "$(batt_cap 2>/dev/null)" \
+    # Fields 17-19 preserve raw gauge evidence at existing wakes, without choosing a counter source.
+    local _fbc= _fbv= _fba= _fbk= _fbraw=
+    if [ -n "${battCapacity:-}" ]; then
+      { while IFS== read -r _fbk _fbraw; do
+        case "$_fbk" in POWER_SUPPLY_CHARGE_COUNTER) _fbc=$_fbraw;; POWER_SUPPLY_VOLTAGE_NOW) _fbv=$_fbraw;; esac
+      done < "${battCapacity%capacity}uevent"; } 2>/dev/null || :
+      { read -r _fba < "${battCapacity%capacity}charge_counter"; } 2>/dev/null || :
+    fi
+    { printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s 2>/dev/null)" "$(batt_cap 2>/dev/null)" \
         "$(cat "$currFile" 2>/dev/null)" "$(read_status 2>/dev/null)" \
         "$(online 2>/dev/null && echo 1 || echo 0)" "$(present 2>/dev/null && echo 1 || echo 0)" \
         "${chDisabledByAcc:-?}" "${1:-loop}" \
         "${_fv:-}" "${_fi:-}" "${_ft:-}" "${_fq:-}" \
-        "${capacity[3]:-}" "${temperature[1]:-}" "${temperature[3]:-}" "${_fm:-}" >> "$dataDir/logs/flight.log"; } 2>/dev/null || :
+        "${capacity[3]:-}" "${temperature[1]:-}" "${temperature[3]:-}" "${_fm:-}" \
+        "$_fbc" "$_fbv" "$_fba" >> "$dataDir/logs/flight.log"; } 2>/dev/null || :
     # rc22: name a collapsed fast-charge contract when it happens.
     #
     # The curtana report is a charger that advertises HVDCP or PD sitting at 5V, delivering ~5.8W
@@ -1103,7 +1146,7 @@ if ! $_INIT; then
     # weak source, and while the pack is nearly full, so a single sample means nothing.
     case "${_ft:-}" in
       *HVDCP*|*PD*|*QC*)
-        if [ -n "${_fv:-}" ] && [ "$(_mv "${_fv:-0}")" -lt "${hvPeakMaxMv:-5500}" ] 2>/dev/null            && [ "$(read_status 2>/dev/null)" = Charging ]; then
+        if [ -n "${_fv:-}" ] && [ "$(_mv "${_fv:-0}")" -gt 0 ] 2>/dev/null && [ "$(_mv "${_fv:-0}")" -lt "${hvPeakMaxMv:-5500}" ] 2>/dev/null            && [ "$(read_status 2>/dev/null)" = Charging ]; then
           _lowV=$(( ${_lowV:-0} + 1 ))
           if [ "$_lowV" -eq 10 ]; then
             _wlog "contract collapsed: $_ft advertised, vbus $(( ${_fv:-0} / 1000 ))mV for 10 loops. A replug usually restores it. ACC is NOT re-negotiating: forcing detection is what collapses these."
@@ -1205,6 +1248,7 @@ if ! $_INIT; then
         write_state || :
       fi
       flight_rec || :
+      _wl_sync
       _fs_watch
 
       # Trim the daemon log. This used to live at the end of is_charging(), which
@@ -1271,7 +1315,7 @@ if ! $_INIT; then
 
       if ! present 2>/dev/null; then
         rm -f $TMPDIR/.hvcontract $TMPDIR/.cdthr-bad $TMPDIR/.mcwr-* 2>/dev/null || :
-        _cdthr_release
+        [ "${_hrPlug-}" = 0 ] || { _cdthr_release; _hrPlug=0; _cdthr_preset || :; }
         # rc23e: the collapse-recovery budget is per PLUG, exactly like the latch it relieves. Cleared
         # here so a genuine collapse on a later plug can still be repaired, and so the zero-run counter
         # never carries across a cable event.
@@ -1288,7 +1332,7 @@ if ! $_INIT; then
         # Same lifetime as .hvcontract above, for the same reason: a real cable removal is the one
         # moment a re-learn is both safe and warranted. It cannot thrash - the two-flip counter has to
         # be earned again from scratch, so at worst this costs one re-learn per plug.
-        rm -f $TMPDIR/.dpol_unstable 2>/dev/null || :
+        rm -f $TMPDIR/.dpol_unstable $TMPDIR/.idle-pass-done 2>/dev/null || :
         # A REAL cable removal, observed by this daemon. freshPlug alone is not that: it is driven
         # by `online`, and an input-cut switch (input_suspend, current_max 0) drives online to 0
         # while the cable is still attached - which ACC's own code documents in three places. So on
@@ -1298,6 +1342,7 @@ if ! $_INIT; then
         # switch. present() is the physical fact and is what re-arms it.
         sawUnplug=true
       else
+        [ "${_hrPlug-}" = 1 ] || { _hrPlug=1; _cdthr_preset || :; }
         _hvv=
         { read -r _hvv < usb/voltage_now; } 2>/dev/null || :
         case "${_hvv:-x}" in
@@ -1359,13 +1404,10 @@ if ! $_INIT; then
         #   ! _ge_pause_cap    - a firmware-limit phone held at its limit has its input votes zeroed by
         #     the firmware, not by ACC, so chDisabledByAcc is false there. Below the pause level there
         #     is nothing legitimate holding the input down.
-        #   no is_charging()   - the first version called it here, in the plug-detect block, which runs
-        #     BEFORE `if $nativeLimit`. That breaks the invariant t38 and t69 are both premised on and
-        #     drags in every side effect of that function - set_dp, a second mask_capacity,
-        #     idle_apps_check, the xIdleCount reset, and the probe_due `disable_charging;
-        #     enable_charging` sweep that rc22 removed from the native path precisely because it froze
-        #     a Pixel 6a for 90s. The input reading alone answers the question: if under 50 mA is
-        #     crossing the port, nothing is charging from the wall, whatever the pack is doing.
+        #   no is_charging() - it can probe switches and apply policy. Read-only
+        #     battery evidence must confirm draining before attempting recovery.
+        #     OP611FL1 reports zero USB current while charging at 2.6 A; the input
+        #     node alone cannot establish that the supply collapsed.
         #   ! _iclHeld         - a FIRMWARE thermal hold produces the same signature as the two
         #     exclusions above and is caught by neither. chDisabledByAcc is false (ACC did not
         #     pause), and _ge_pause_cap is false whenever the hold lands BELOW the pause level,
@@ -1378,10 +1420,11 @@ if ! $_INIT; then
         #     on a non-native phone, where ${_iclHeld:-0} is 0 and nothing here changes.
         if [ ! -f $TMPDIR/.hvrecover ] && ! ${chDisabledByAcc:-false} \
            && [ "${_iclHeld:-0}" != 1 ] \
-           && ! _ge_pause_cap 2>/dev/null && online 2>/dev/null; then
+           && ! _ge_pause_cap 2>/dev/null && online 2>/dev/null && ! _wl_only; then
           # Whichever node this kernel has, in mA.
           _hvin=$(_iin_ma) || _hvin=
-          if [ -n "$_hvin" ] && [ "$_hvin" -le "${hvDeadMa:-50}" ] 2>/dev/null; then
+          if [ -n "$_hvin" ] && [ "$_hvin" -le "${hvDeadMa:-50}" ] 2>/dev/null \
+            && [ "$(_se_pack_flow)" = drain ]; then
             _hvz=$(cat $TMPDIR/.hvzero 2>/dev/null || echo 0)
             case "${_hvz:-x}" in ''|*[!0-9]*) _hvz=0;; esac
             _hvz=$(( _hvz + 1 ))
@@ -1404,6 +1447,9 @@ if ! $_INIT; then
           else
             rm -f $TMPDIR/.hvzero 2>/dev/null || :
           fi
+        else
+          # Pauses, policy holds and offline intervals break a consecutive streak.
+          rm -f $TMPDIR/.hvzero 2>/dev/null || :
         fi
       fi
       # THE LATCH MUST ALSO BE RELEASABLE BY A SUSTAINED COLLAPSE.
@@ -1581,7 +1627,7 @@ if ! $_INIT; then
       if { { $freshPlug && ${sawUnplug:-false}; } || ${_aimStall:-false}; } \
          && ! $chDisabledByAcc && _lt_pause_cap \
          && [ "${_iclHeld:-0}" != 1 ] \
-         && [ ! -f $TMPDIR/.hvcontract ] && [ ! -f $dataDir/.rekick-off ]; then
+         && [ ! -f $TMPDIR/.hvcontract ] && [ ! -f $dataDir/.rekick-off ] && ! _wl_only; then
         sawUnplug=false
         # Once per plug, whichever entry got here. Cleared beside .hvcontract on unplug.
         true > $TMPDIR/.hvaim 2>/dev/null || :
@@ -1609,6 +1655,7 @@ if ! $_INIT; then
               for _mcf in */current_max */input_current_limit */input_current_settled; do
                 [ -w "$_mcf" ] || continue
                 case "${_mcf%/*}" in main|main-charger|mainchg|charger|gccd|bbc) :;; *) continue;; esac
+                _cap_node "$_mcf" && continue
                 write 5000000 "$_mcf" 0 || :
               done
               # rc24 CONTRACT POLICY: aim-high goes through the same gate as every other caller.
@@ -1665,6 +1712,10 @@ if ! $_INIT; then
       # no current-cut, no overshoot/drain. (Low-battery shutdown + thermal are handled by
       # the firmware/OS in this mode; opt out with $dataDir/.no-native-limit for the
       # generic switch logic below.)
+      _srccfg
+      if [ -n "${gcsl:-}" ] && [ "${chargingSwitch[*]-}" != "${_initSwitchConfig:-}" ]; then
+        _reexec "$config" --init
+      fi
       if $nativeLimit; then
         # rc21: the native (Tensor charge_stop_level) path continues before
         # is_charging() is ever reached, so it never ran the defensive _srccfg the
@@ -1706,7 +1757,6 @@ if ! $_INIT; then
         native_unlatch || :
         native_icl_restore || :
         native_verify_backstop || :
-        vfloat_step || :
         # rc24: the charging-current and charging-voltage limits, which this branch has never
         # reached. They live inside is_charging(), and this branch `continue`s before is_charging()
         # is ever called -- the same hole that already swallowed allowIdleAbovePcap (rc21),
@@ -1886,19 +1936,31 @@ if ! $_INIT; then
       if is_charging && { ! $chDisabledByAcc || ! _le_resume_cap || _thermal_hold_active; }; then
 
         xIdle=false
-        $chDisabledByAcc || mtReached=false
+        # A failed cut confirmation leaves ownership false; it does not cancel
+        # the temperature policy. Keep its latch until the pack actually cools.
+        $chDisabledByAcc || _thermal_hold_active || mtReached=false
 
         # disable charging after a reboot, if min < capacity < max
-        if $offMid && [ -f $TMPDIR/.minCapMax ] && _lt_pause_cap && _gt_resume_cap; then
-          disable_charging || :
-          force_off
-          sleep ${loopDelay[1]}
-          rm $TMPDIR/.minCapMax 2>/dev/null || :
-          continue
+        if _band_hold; then
+          if ! ${chDisabledByAcc:-false} || ${freshPlug:-false}; then
+            if disable_charging && ${chDisabledByAcc:-false}; then
+              _bhFail=0; _cap_mark
+            else
+              _bhFail=$(( ${_bhFail:-0} + 1 ))
+              [ $_bhFail -lt 3 ] || { _bhFail=0; rm -f $TMPDIR/.capHold 2>/dev/null || :; }
+            fi
+            force_off
+            sleep ${loopDelay[1]}
+            rm $TMPDIR/.minCapMax 2>/dev/null || :
+            continue
+          fi
+        elif [ -f $TMPDIR/.capHold ]; then
+          rm -f $TMPDIR/.capHold 2>/dev/null || :
         fi
 
         # disable charging under <conditions>
         if _thermal_hold_active || _ge_pause_cap; then
+          _gp=false; [ -n "${pause_capacity+x}" ] || ! _ge_pause_cap 2>/dev/null || _gp=true
           if ! $allowIdleAbovePcap && [ $xIdleCount -lt 2 ] && [ ! -f $dataDir/.user-locked ] \
             && { cap_idle_threshold || ${_nativeIdleAvoid:-false}; }; then
             # if possible, avoid idle mode when capacity > pause_capacity
@@ -1936,6 +1998,7 @@ if ! $_INIT; then
             disable_charging || :
             force_off
           fi
+          ! $_gp || _cap_mark
           ! ${resetBattStats[0]:-false} || {
             # reset battery stats on pause
             resetbs
@@ -2012,9 +2075,13 @@ if ! $_INIT; then
 
         # cooldown cycle
 
+        _cdReload=false
+        _cdChargeUntil=
         while [ -n "${cooldownRatio[0]-}" ]; do
+          [ -n "${cooldownRatio[1]-}" ] || break
 
-          if [ $(temp_now) -ge $(( ${temperature[0]} * 10 )) ] || _ge_cooldown_cap; then
+          _cd_check || break
+          if _cd_due; then
             cooldown=true
           else
             break
@@ -2041,14 +2108,30 @@ if ! $_INIT; then
           # $TMPDIR/.fcguard-off disables it live, no reflash; $dataDir/.fcguard-off keeps it off across
           # reboots for a user who prefers the cooldown cycle over a fast charge (hot-climate RMX3370).
           if $cooldown && _cdthr_cycle; then continue; fi
+          ${_cdReload:-false} && break
 
+          # Vendor hysteresis must not start a switch/current cycle below its own trigger.
+          _cd_due trigger || break
           if $cooldown && fast_session; then
-            warn_once_per fcguard 86400 "ACC: skipped the cooldown cycle while fast charge is active - toggling would drop it to slow USB until you replug. (To cool down anyway and accept slow charging: create $dataDir/.fcguard-off)"
+            warn_once_per fcguard 86400 "ACC: skipped the cooldown cycle while fast charge is active - toggling would drop it to slow USB until you replug. (To cool down anyway and accept slow charging: acc --fcguard off)"
             cooldown=false
             break
           fi
 
           _lt_pause_cap && [ $(temp_now) -lt $(( ${temperature[1]} * 10 )) ] && is_charging || break
+
+          # Vendor recovery can interrupt the charge half, but cannot spend its remaining time.
+          if [ -n "${_cdChargeUntil:-}" ]; then
+            _cdRemain=${cooldownRatio[0]}
+            if _cd_clock; then _cdRemain=$(( _cdChargeUntil - _cdNow )); fi
+            [ "$_cdRemain" -le "${cooldownRatio[0]}" ] || _cdRemain=${cooldownRatio[0]}
+            if [ "$_cdRemain" -gt 0 ]; then
+              _cd_wait "$_cdRemain" || break
+              ${_cdHandoff:-false} || _cdChargeUntil=
+              continue
+            fi
+            _cdChargeUntil=
+          fi
 
           # Every wait in the cycle watches the plug. The loop gate above runs once per cycle, and a
           # cycle is cooldown_charge + cooldown_pause (60s on the RMX3370 report), so an unplug in
@@ -2059,17 +2142,6 @@ if ! $_INIT; then
           # status - both of which can read "unplugged" on a phone whose switch cuts the input. So
           # the hold trusts only real present nodes and otherwise waits it out as before.
           _cd_held() { [ -n "${_presentF:-}" ] || return 0; present; }
-          _cd_wait() {
-            local _left=$1 _chk=${2:-present}
-            case $_left in ''|*[!0-9]*) sleep ${loopDelay[0]}; return 0;; esac
-            while [ $_left -gt 0 ]; do
-              $_chk || return 1
-              _fs_watch
-              if [ $_left -gt 3 ]; then sleep 3; _left=$(( _left - 3 )); else sleep $_left; _left=0; fi
-              ${chDisabledByAcc:-false} || flight_rec cd-wait || :
-            done
-            $_chk
-          }
           _cdGone=false
 
           if [ -z "${cooldownCurrent-}" ]; then
@@ -2114,13 +2186,14 @@ if ! $_INIT; then
               *) _cdHold=$(( _cdHold - ( $(date +%s 2>/dev/null || echo $_cdT0) - _cdT0 ) ))
                  [ $_cdHold -ge 0 ] || _cdHold=0;;
             esac
-            _cd_wait $_cdHold _cd_held || _cdGone=true
+            _cd_wait $_cdHold _cd_held || { _cd_held && break; _cdGone=true; }
             # rc22: re-check the temperature across the sleep. The loop's own gate above tested it
             # BEFORE the off-phase, and this re-enable is on the other side of a wait that can run
             # for a whole cooldownRatio. A pack that crossed max_temp during it would be handed
             # charging back for another full cycle before the gate catches up. Cooling with the
             # switch off makes that unlikely but not impossible under load, and it is the same
             # shape as the three re-enable paths that DID let charging resume over the limit.
+            _cd_check || break
             _temp_hold || enable_charging
             if $_cdGone; then break; fi
             [ "$_cdFreeze" != true ] || dsys_batt set status 2 >/dev/null 2>&1 || :
@@ -2166,6 +2239,11 @@ if ! $_INIT; then
             }
             _cd_refresh
             _cdHalf=${cooldownRatio[0]:-${loopDelay[0]}}
+            _cdChargeUntil=
+            case $_cdHalf in
+              ''|*[!0-9]*) ;;
+              *) _cd_clock && _cdChargeUntil=$(( _cdNow + _cdHalf )) || :;;
+            esac
             case $_cdHalf in
               ''|*[!0-9]*) sleep ${loopDelay[0]};;
               *) if [ $_cdHalf -ge 4 ]; then
@@ -2176,13 +2254,15 @@ if ! $_INIT; then
             esac
           else
             (set_ch_curr ${cooldownCurrent:--} || :)
-            sleep ${cooldownRatio[1]:-${loopDelay[0]}}
+            _cd_wait ${cooldownRatio[1]:-${loopDelay[0]}} _cd_held || break
             if [[ .${cooldownCurrent-} = .*% ]]; then
               set_temp_level $tempLevel
             else
               [ -n "${maxChargingCurrent[0]-}" ] || set_ch_curr -
             fi || :
-            sleep ${cooldownRatio[0]:-${loopDelay[0]}}
+            _cdChargeUntil=
+            _cd_clock && _cdChargeUntil=$(( _cdNow + ${cooldownRatio[0]:-${loopDelay[0]}} )) || :
+            _cd_wait ${cooldownRatio[0]:-${loopDelay[0]}} || break
           fi
         done
         _cdthr_release
@@ -2203,6 +2283,8 @@ if ! $_INIT; then
         ${capacity[4]:-false} || [ ! -f $TMPDIR/.dsys-override ] || dsys_batt reset >/dev/null 2>&1 || :
 
         cooldown=false
+        # Reconcile all changed settings in the main loop without another charging-half delay.
+        if ${_cdReload:-false} && [ -n "${_cfgStamp-}" ]; then continue; fi
         _nap ${loopDelay[0]}
 
       else
@@ -2287,6 +2369,7 @@ if ! $_INIT; then
         # reach this branch while genuinely charging above the limit.
         if online && _ge_pause_cap && [ "$(read_status)" = Charging ]; then
           _sh=$(cat $TMPDIR/.statusheal 2>/dev/null || echo 0); _sh=$((_sh + 1)); echo $_sh > $TMPDIR/.statusheal
+          [ $_sh -gt 1 ] || batt_cap > $TMPDIR/.statusheal-cap0 2>/dev/null || :
           if [ $_sh -ge 2 ]; then
             disable_charging || :
             force_off
@@ -2299,7 +2382,7 @@ if ! $_INIT; then
             # The capacity overshoot is the ground truth (skip the % test in millivolt mode, where
             # capacity[3] > 100).
             if [ $_sh -ge 8 ] && [ ! -f $TMPDIR/.statusheal-gaveup ] \
-               && { [ "${capacity[3]:-100}" -gt 100 ] || [ "$(batt_cap)" -ge $(( ${capacity[3]:-100} + 2 )) ] 2>/dev/null; }; then
+               && { [ "${capacity[3]:-100}" -gt 100 ] || { _shc0=$(cat $TMPDIR/.statusheal-cap0 2>/dev/null); [ "${_shc0:-0}" -ge "${capacity[3]:-100}" ] 2>/dev/null || _shc0=${capacity[3]:-100}; [ "$(batt_cap)" -ge $(( _shc0 + 2 )) ] 2>/dev/null; }; }; then
               touch $TMPDIR/.statusheal-gaveup
               warn_once_per nostop 21600 "⚠️ ACC: charging did not stop at your ${capacity[3]:-?}% limit; the battery went past it. In AccA, open the config editor and tap 'Find my charging switch'. This device may need a switch ACC does not have yet."
             fi
@@ -2307,13 +2390,15 @@ if ! $_INIT; then
             continue
           fi
         else
-          rm $TMPDIR/.statusheal $TMPDIR/.statusheal-gaveup 2>/dev/null || :
+          rm $TMPDIR/.statusheal $TMPDIR/.statusheal-gaveup $TMPDIR/.statusheal-cap0 2>/dev/null || :
         fi
 
+        [ ! -f $TMPDIR/.capHold ] || _gt_resume_cap || rm -f $TMPDIR/.capHold 2>/dev/null || :
         # rc24: generic (non-Pixel) fresh-plug re-arm -- resume on re-plug without a reboot.
         generic_rearm || :
 
-        if $xIdle && _le_pause_cap; then
+        # An idle retry must not briefly release a thermal hold or its cooling band.
+        if $xIdle && _le_pause_cap && ! _thermal_hold_active; then
           enable_charging
           disable_charging || :
           xIdle=false
@@ -2527,13 +2612,81 @@ if ! $_INIT; then
   }
 
 
+  _cd_due() {
+    local t=$(temp_now)
+    _ge_cooldown_cap && return 0
+    case "$t" in ''|*[!0-9-]*) return 1;; esac
+    [ "$t" -ge $(( ${temperature[0]} * 10 )) ] && return 0
+    # A running vendor throttle uses the configured resume boundary, avoiding repeated easing
+    # and re-entry around cooldown_temp. Ordinary switch cycles keep their existing trigger.
+    [ "${1-}" != trigger ] && [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrT:-}" ] \
+      && [ ! -f $TMPDIR/.cdthr-bad ] && [ "$t" -gt $(( ${temperature[2]} * 10 )) ] && _cdthr_live
+  }
+
+  _cd_check() {
+    # Cooldown stays inside its own loop; safety and delayed resumes cannot wait for the main loop.
+    local stamp=
+    if [ -n "${config-}" ]; then
+      stamp=$(cksum < "$config" 2>/dev/null) || stamp=
+      if [ -z "$stamp" ] || [ "$stamp" != "${_cfgStamp-}" ]; then
+        _srccfg
+        _cdReload=true
+        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown: config changed or unreadable; rechecking policy (pause=${capacity[3]}, switch=${chargingSwitch[*]-auto}, fallback=${_cfgFallback:-0})" || :
+      fi
+    fi
+    _resume_check
+    _temp_shutdown_check
+    if _thermal_hold_active || _ge_pause_cap; then
+      [ -n "${pause_capacity+x}" ] || ! _ge_pause_cap 2>/dev/null || _cap_mark
+      present && { disable_charging || :; }
+      return 1
+    fi
+    ! ${_cdReload:-false}
+  }
+
+  _cd_clock() {
+    local rest
+    _cdNow=
+    { read -r _cdNow rest < /proc/uptime; } 2>/dev/null || return 1
+    _cdNow=${_cdNow%.*}
+    case $_cdNow in ''|*[!0-9]*) return 1;; esac
+  }
+
+  _cd_wait() {
+    local _left=$1 _chk=${2:-present} _end= _remaining
+    _cdHandoff=false
+    case $_left in ''|*[!0-9]*) _left=${loopDelay[0]};; esac
+    _cd_clock && _end=$(( _cdNow + _left )) || :
+    while :; do
+      $_chk || return 1
+      _cd_check || return 1
+      # A restored fast session must re-enter throttling before the full charge half elapses.
+      if [ "$_chk" = present ] && [ -n "$_end" ] && [ -n "${_cdthrN:-}" ] && [ ! -f $TMPDIR/.cdthr-bad ] && _cdthr_live; then
+        _cdHandoff=true
+        return 0
+      fi
+      _wl_sync
+      _fs_watch
+      # Count suspension and sensor work, but never extend a wait on a bad clock.
+      if [ -n "$_end" ] && _cd_clock; then
+        _remaining=$(( _end - _cdNow ))
+        [ "$_remaining" -ge "$_left" ] || _left=$_remaining
+      fi
+      [ $_left -gt 0 ] || return 0
+      if [ $_left -gt 3 ]; then sleep 3; _left=$(( _left - 3 )); else sleep $_left; _left=0; fi
+      ${chDisabledByAcc:-false} || flight_rec cd-wait || :
+    done
+  }
+
   _cdthr_live() {
     local v=
     { read -r v < /sys/class/oplus_chg/battery/voocchg_ing; } 2>/dev/null || :
-    [ "$v" = 1 ] && return 0
-    v=; { read -r v < /sys/class/power_supply/usb/voltage_now; } 2>/dev/null || :
-    case "${v:-x}" in ''|*[!0-9]*) return 1;; esac
-    [ "$v" -ge 7000000 ]
+    if [ "$v" != 1 ]; then
+      v=; { read -r v < /sys/class/power_supply/usb/voltage_now; } 2>/dev/null || :
+      case "${v:-x}" in ''|*[!0-9]*) return 1;; esac
+      [ "$v" -ge 7000000 ] || return 1
+    fi
+    _hr_note || :
   }
 
   _cdthr_rank() {
@@ -2541,7 +2694,9 @@ if ! $_INIT; then
   }
 
   _fs_watch() {
-    local now k n w g l=
+    local now k n w g end l=
+    # Only the oplus throttle learns from a drop; elsewhere a lower PD voltage is a normal hold.
+    [ -n "${_cdthrN:-}" ] || [ -d /sys/class/oplus_chg ] || return 0
     present 2>/dev/null || { _fsT=; _fsD=; _fsWasHv=; return 0; }
     now=$(date +%s)
     if ${chDisabledByAcc:-false}; then _fsP=$now; _fsD=; return 0; fi
@@ -2558,7 +2713,8 @@ if ! $_INIT; then
     g=6
     [ -n "${_fsP-}" ] && [ $(( now - _fsP )) -lt 60 ] && g=30
     [ $(( now - _fsD )) -ge $g ] || return 0
-    w=$(( _fsT - 10 )); _fsT=; _fsD=; _fsWasHv=
+    end=$_fsD; w=$(( _fsT - 10 )); _fsT=; _fsD=; _fsWasHv=
+    _hr_learn
     mkdir -p $dataDir/logs 2>/dev/null || :
     { for n in ${_vbusF:-usb/voltage_now} ${_fcNodes:-}; do echo "$n=$(cat $n 2>/dev/null)"; done
       dmesg 2>/dev/null | tail -n 400; } > $dataDir/logs/fs-drop-dmesg.txt 2>/dev/null || :
@@ -2566,9 +2722,9 @@ if ! $_INIT; then
       _wlog "fast charge dropped; last seen live $(( now - w - 10 )) s ago, too long to name a cause"
       return 0
     fi
-    k=$(awk -F'\t' -v t=$w '$1>=t {print $2}' $TMPDIR/.wrecent 2>/dev/null | sort -u)
+    k=$(awk -F'\t' -v t=$w -v end=$end '$1>=t && $1<end {print $2}' $TMPDIR/.wrecent 2>/dev/null | sort -u)
     if [ -z "$k" ]; then
-      _wlog "fast charge dropped with no ACC write in the $(( now - w )) s before - not caused by ACC"
+      _wlog "fast charge dropped with no ACC write in the $(( end - w )) s before the first observed loss; cause undetermined"
       return 0
     fi
     echo "$k" | while IFS= read -r n; do
@@ -2576,12 +2732,123 @@ if ! $_INIT; then
         $dataDir/.fs-learned > $dataDir/.fs-learned.t 2>/dev/null < /dev/null \
         || printf '1\t%s\n' "$n" > $dataDir/.fs-learned.t
       mv -f $dataDir/.fs-learned.t $dataDir/.fs-learned 2>/dev/null || :
-      _wlog "fast charge dropped within $(( now - w )) s of: $n (seen $(awk -F'\t' -v k="$n" '$2==k {print $1}' $dataDir/.fs-learned) times on this phone)"
+      _wlog "fast charge dropped within $(( now - w )) s of: $n (seen $(awk -F'\t' -v k="$n" '$2==k {print $1}' $dataDir/.fs-learned) times on this phone; timing association, cause unconfirmed)"
     done
   }
 
   _fs_unsafe() {
     [ "$(awk -F'\t' -v k="$1" '$2==k {print $1}' $dataDir/.fs-learned 2>/dev/null)" -ge 2 ] 2>/dev/null
+  }
+
+  _fs_proven() {
+    present 2>/dev/null || return 0
+    awk -F'\t' -v k="$1" 'BEGIN {OFS="\t"} $2==k {if ($1 < 2) $1 = 2; f=1} {print} END {if (!f) print 2, k}' \
+      $dataDir/.fs-learned > $dataDir/.fs-learned.t 2>/dev/null < /dev/null \
+      || printf '2\t%s\n' "$1" > $dataDir/.fs-learned.t
+    mv -f $dataDir/.fs-learned.t $dataDir/.fs-learned 2>/dev/null || :
+  }
+
+  _hr_ma() {
+    local v f
+    v=$(current_now); v=${v#-}
+    case "${v:-x}" in *[!0-9]*) return 1;; esac
+    f=$(current_factor)
+    if [ "$f" = 1000000 ] || { [ -z "$f" ] && [ "$v" -gt 20000 ]; }; then v=$(( v / 1000 )); fi
+    echo "$v"
+  }
+
+  _hr_note() {
+    local v i l s now d r o
+    _cd_clock || return 0
+    now=$_cdNow
+    v=$(volt_now); i=$(_hr_ma) || return 0
+    case "${v:-x}" in *[!0-9]*|9999) return 0;; esac
+    _hrV=$v; _hrI=$i
+    l=; { read -r l < "$_cdthrN"; } 2>/dev/null || :
+    case "${l:-x}" in *[!0-9]*) l=;; esac
+    if [ -n "$l" ] && [ "$l" = "${_hrLvl-}" ]; then
+      if [ $(( now - _hrLvlT )) -ge 5 ]; then
+        s=$(awk -v k="$l" '$1==k {print $2}' $dataDir/.cdthr-steps 2>/dev/null)
+        case "${s:-x}" in *[!0-9]*) s=-1000;; esac
+        if [ $(( i - s )) -gt 100 ]; then
+          { awk -v k="$l" '$1!=k' $dataDir/.cdthr-steps 2>/dev/null; echo "$l $i"; } > $dataDir/.cdthr-steps.t \
+            && mv -f $dataDir/.cdthr-steps.t $dataDir/.cdthr-steps 2>/dev/null || :
+        fi
+      fi
+    else
+      _hrLvl=$l; _hrLvlT=$now
+    fi
+    if [ -n "${_hrRp-}" ]; then
+      set -- $_hrRp
+      if [ $(( now - $3 )) -ge 3 ]; then
+        d=$(( i - $2 ))
+        if [ "${d#-}" -ge 300 ]; then
+          r=$(( (v - $1) * 1000 / d ))
+          if [ "$r" -ge 20 ] && [ "$r" -le 1000 ]; then
+            o=$(cat $dataDir/.cdthr-r 2>/dev/null)
+            case "${o:-x}" in *[!0-9]*) :;; *) r=$(( (o + r) / 2 ));; esac
+            echo "$r" > $dataDir/.cdthr-r 2>/dev/null || :
+          fi
+        fi
+        _hrRp=
+      fi
+    fi
+    if [ -n "${_hrEaseT-}" ] && [ $(( now - _hrEaseT )) -le 30 ] && [ "$v" -gt "${_hrPeak:-0}" ]; then
+      _hrPeak=$v
+    fi
+  }
+
+  _hr_mark() {
+    [ -n "${_hrV-}" ] && _cd_clock || return 0
+    _hrRp="$_hrV $_hrI $_cdNow"
+    [ "$1" = ease ] || return 0
+    _hrEaseT=$_cdNow; _hrPeak=$_hrV
+  }
+
+  _cdthr_room() {
+    local c r s v i
+    c=$(sort -n $dataDir/.cdthr-ceiling 2>/dev/null | head -n 1)
+    case "${c:-x}" in *[!0-9]*) return 0;; esac
+    v=$(volt_now); i=$(_hr_ma) || return 0
+    case "${v:-x}" in *[!0-9]*|9999) return 0;; esac
+    r=$(cat $dataDir/.cdthr-r 2>/dev/null)
+    case "${r:-x}" in *[!0-9]*) r=150;; esac
+    s=$(awk -v k="$1" '$1==k {print $2}' $dataDir/.cdthr-steps 2>/dev/null)
+    case "${s:-x}" in *[!0-9]*) s=$(( i + 1000 ));; esac
+    [ "$s" -gt "$i" ] || s=$i
+    _hrC=$c; _hrPv=$(( v + r * (s - i) / 1000 ))
+    [ "$_hrPv" -le $(( c - 20 )) ]
+  }
+
+  _cdthr_preset() {
+    local c r v n cur l i best= bestI=-1 strong= strongI=
+    [ -f $dataDir/.cdthr-preset ] && [ -f $dataDir/.cdthr-steps ] || return 0
+    if [ -z "${_cdthrN+x}" ]; then
+      _cdthrN=
+      for n in /sys/class/oplus_chg/battery/cool_down /sys/devices/virtual/oplus_chg/battery/cool_down; do
+        [ -f "$n" ] && [ -w "$n" ] && { _cdthrN=$n; break; }
+      done
+    fi
+    [ -n "$_cdthrN" ] || return 0
+    c=$(sort -n $dataDir/.cdthr-ceiling 2>/dev/null | head -n 1)
+    case "${c:-x}" in *[!0-9]*) return 0;; esac
+    v=$(volt_now)
+    case "${v:-x}" in *[!0-9]*|9999) return 0;; esac
+    r=$(cat $dataDir/.cdthr-r 2>/dev/null)
+    case "${r:-x}" in *[!0-9]*) r=150;; esac
+    while read -r l i; do
+      case "${l:-x}:${i:-x}" in *[!0-9:]*) continue;; esac
+      if [ $(( v + r * i / 1000 )) -le $(( c - 20 )) ] && [ "$i" -gt "$bestI" ]; then best=$l; bestI=$i; fi
+      if [ "$l" != 0 ] && { [ -z "$strong" ] || [ "$i" -lt "$strongI" ]; }; then strong=$l; strongI=$i; fi
+    done < $dataDir/.cdthr-steps 2>/dev/null
+    [ -n "$best" ] || best=$strong
+    [ -n "$best" ] || return 0
+    cur=; { read -r cur < "$_cdthrN"; } 2>/dev/null || :
+    [ "$(_cdthr_rank "${cur:-x}")" -lt "$(_cdthr_rank "$best")" ] || return 0
+    _fs_unsafe "cooldown throttle: cool_down <- $best" && return 0
+    echo "$best" > "$_cdthrN" 2>/dev/null || return 0
+    _cdthrRestore=$cur; _cdthrSet=$best; _cdthrOwned=true
+    command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle preset: cool_down <- $best before fast charge starts (cell $v mV, fast-charge ceiling $c mV)" || :
   }
 
   _cdthr_gone() {
@@ -2594,41 +2861,74 @@ if ! $_INIT; then
     local r=
     r=$(dmesg 2>/dev/null | tail -n 400 | grep -o 'VOOC_NOTIFY_[A-Z_]*' | tail -n 1)
     command -v _wlog >/dev/null 2>&1 && _wlog "fast charge ended${r:+ (last fast-charge chip message: $r)}" || :
+    _hr_learn
+  }
+
+  _hr_learn() {
+    [ -n "${_hrEaseT-}" ] && _cd_clock && [ $(( _cdNow - _hrEaseT )) -le 30 ] || return 0
+    case "${_hrPeak:-x}" in *[!0-9]*) return 0;; esac
+    { cat $dataDir/.cdthr-ceiling 2>/dev/null; echo "$_hrPeak"; } | tail -n 3 > $dataDir/.cdthr-ceiling.t \
+      && mv -f $dataDir/.cdthr-ceiling.t $dataDir/.cdthr-ceiling 2>/dev/null || :
+    command -v _wlog >/dev/null 2>&1 && _wlog "fast charge ended $(( _cdNow - _hrEaseT )) s after ACC eased the throttle: cell peak $_hrPeak mV kept as this phone's fast-charge ceiling" || :
+    _hrEaseT=
   }
 
   _cdthr_release() {
-    local v= n= r= now=
-    [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrN:-}" ] || { _cdthrSet=0; _cdthrT=; _cdthrEaseT=; return 0; }
-    { read -r v < "$_cdthrN"; } 2>/dev/null || :
+    local v= n= r= t= e= now= restore=${_cdthrRestore:-0}
+    [ "${_cdthrSet:-0}" != 0 ] && [ -n "${_cdthrN:-}" ] || { _cdthrSet=0; _cdthrOwned=false; _cdthrRestore=0; _cdthrT=; _cdthrEaseT=; return 0; }
+    if [ "${_cdthrOwned:-true}" != true ]; then
+      _cdthrSet=0; _cdthrOwned=false; _cdthrRestore=0; _cdthrT=; _cdthrEaseT=
+      return 0
+    fi
+    { read -r v < "$_cdthrN"; } 2>/dev/null || return 0
+    case "$v" in ''|*[!0-9]*) return 0;; esac
     if [ "${1-}" != now ] && [ "$v" = "$_cdthrSet" ] && present 2>/dev/null && _cdthr_live; then
       now=$(date +%s)
       [ $(( now - ${_cdthrEaseT:-0} )) -ge ${cdthrSettle:-15} ] 2>/dev/null || return 0
       n=$(( v + 2 ))
+      [ "$restore" = 0 ] || [ "$n" -lt "$restore" ] || n=$restore
       if [ "$n" -le 7 ] && _fs_unsafe "cooldown throttle eased: cool_down <- $n"; then
         [ -n "${_cdthrHeld-}" ] || { _cdthrHeld=1; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle held at $v until this fast charge ends: easing to $n has dropped fast charge on this phone before" || :; }
         return 0
       fi
-      if [ "$n" -le 7 ] && echo "$n" > "$_cdthrN" 2>/dev/null && { read -r r < "$_cdthrN"; } 2>/dev/null && [ "$r" = "$n" ]; then
-        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle eased: cool_down <- $n (was $v)" || :
+      t=$n; [ "$n" -le 7 ] || t=$restore
+      if ! _cdthr_room "$t"; then
+        [ -n "${_cdthrHeld-}" ] || { _cdthrHeld=1; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle held at $v: easing to $t would put the cell near $_hrPv mV, above the $_hrC mV where fast charge ended on this phone" || :; }
+        return 0
+      fi
+      if [ "$n" -le 7 ]; then
+        # A failed step may be a concurrent ROM update; never fall through using the old read.
+        echo "$n" > "$_cdthrN" 2>/dev/null || return 0
+        # Keep cleanup responsibility even if verification of the accepted write fails.
         _cdthrSet=$n; _cdthrEaseT=$now
+        { read -r r < "$_cdthrN"; } 2>/dev/null || return 0
+        [ "$r" = "$n" ] || return 0
+        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle eased: cool_down <- $n (was $v)" || :
+        _hr_mark ease
+        [ "$n" != "$restore" ] || { _cdthrSet=0; _cdthrOwned=false; _cdthrT=; _cdthrEaseT=; }
         return 0
       fi
-      if _fs_unsafe "cooldown throttle released: cool_down <- 0"; then
-        [ -n "${_cdthrHeld-}" ] || { _cdthrHeld=1; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle held at $v until this fast charge ends: releasing it to 0 has dropped fast charge on this phone before" || :; }
+      if _fs_unsafe "cooldown throttle released: cool_down <- $restore"; then
+        [ -n "${_cdthrHeld-}" ] || { _cdthrHeld=1; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle held at $v until this fast charge ends: releasing it to $restore has dropped fast charge on this phone before" || :; }
         return 0
       fi
+      e=1
     fi
     _cdthrHeld=
     if [ "$v" = "$_cdthrSet" ]; then
-      echo 0 > "$_cdthrN" 2>/dev/null || :
-      command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle released: cool_down <- 0 (was $v)" || :
+      echo "$restore" > "$_cdthrN" 2>/dev/null || return 0
+      r=; { read -r r < "$_cdthrN"; } 2>/dev/null || :
+      [ "$r" = "$restore" ] || return 0
+      command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle released: cool_down <- $restore (was $v)" || :
+      [ -z "$e" ] || _hr_mark ease
     fi
-    _cdthrSet=0; _cdthrT=; _cdthrEaseT=
+    _cdthrSet=0; _cdthrOwned=false; _cdthrRestore=0; _cdthrT=; _cdthrEaseT=
     return 0
   }
 
   _cdthr_cycle() {
-    local n v t want left r= f=
+    local n v t want left r= f= end= remaining started= span elapsed
+    _cd_check || return 1
     if [ -z "${_cdthrN+x}" ]; then
       _cdthrN=
       for n in /sys/class/oplus_chg/battery/cool_down /sys/devices/virtual/oplus_chg/battery/cool_down; do
@@ -2646,15 +2946,15 @@ if ! $_INIT; then
     want=${_cdthrSet:-0}
     if [ "$want" = 0 ]; then
       want=3
-    elif [ -n "${_cdthrT:-}" ] && [ "$t" -ge "$_cdthrT" ]; then
+    elif [ -n "${_cdthrT:-}" ] && [ "$t" -ge "$_cdthrT" ] && [ "$t" -ge $(( ${temperature[0]} * 10 )) ]; then
       want=1
     fi
     v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
     if [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ]; then
       case "$v" in
-        [1-7]) if [ "${_cdthrSet:-0}" != 0 ] && [ "$v" != "$_cdthrSet" ] && [ -n "${_cdthrT:-}" ] && [ "$t" -le "$_cdthrT" ]                  && ! _fs_unsafe "cooldown throttle eased: cool_down <- $v"; then
-                 command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v while the pack is not heating - following it" || :
-                 want=$v; _cdthrSet=$v; f=$v
+        [1-7]) if [ "${_cdthrSet:-0}" != 0 ] && [ "$v" != "$_cdthrSet" ] && [ -n "${_cdthrT:-}" ] && [ "$t" -le "$(( ${temperature[2]} * 10 ))" ] && ! _fs_unsafe "cooldown throttle eased: cool_down <- $v" && _cdthr_room "$v"; then
+                 command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v at or below recovery temperature - following it" || :
+                 want=$v; _cdthrSet=$v; _cdthrOwned=false; f=$v
                fi;;
       esac
     fi
@@ -2665,46 +2965,95 @@ if ! $_INIT; then
         _cdthr_release now
         return 1
       fi
-      echo "$want" > "$_cdthrN" 2>/dev/null || return 1
+      # Restore only the restriction ACC replaced; a ROM update starts a new ownership interval.
+      if [ "${_cdthrOwned:-false}" != true ] || [ "$v" != "${_cdthrSet:-0}" ]; then _cdthrRestore=$v; fi
+      if ! echo "$want" > "$_cdthrN" 2>/dev/null; then
+        true > $TMPDIR/.cdthr-bad 2>/dev/null || :
+        command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down write failed (requested $want) - using fallback for this plug" || :
+        # A rejected tightening must not immediately remove the restriction already in force.
+        return 1
+      fi
+      # The write may succeed even when readback fails; keep ownership for cleanup.
+      _cdthrSet=$want; _cdthrOwned=true; _cdthrEaseT=$(date +%s)
       v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
-      [ "$v" = "$want" ] || { true > $TMPDIR/.cdthr-bad; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down did not accept $want (reads $v) - not using the throttle for this plug" || :; return 1; }
+      [ "$v" = "$want" ] || { true > $TMPDIR/.cdthr-bad; command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down readback unconfirmed after $want (reads $v) - not using the throttle for this plug" || :; _cdthr_release now; return 1; }
       command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: cool_down <- $want at $((t / 10)).$((t % 10))C (fast charge kept on)" || :
-      _cdthrSet=$want; _cdthrEaseT=$(date +%s)
+      _hr_mark tight
       sleep 5
+      _cd_check || return 1
       if _cdthr_gone; then
         _cdthr_why
-        echo 0 > "$_cdthrN" 2>/dev/null || :
-        _cdthrSet=0; _cdthrT=; _cdthrEaseT=
+        _cdthr_release now
         true > $TMPDIR/.cdthr-bad 2>/dev/null || :
+        _fs_proven "cooldown throttle: cool_down <- $want"
         command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: fast charge stayed off for 6 s after cool_down <- $want - released, not using the throttle for this plug" || :
         return 1
       fi
+    fi
+    # An existing ROM level is still a controller observation, even when no ACC write was needed.
+    # Keep that state separate from write ownership so the next warm cycle can tighten it.
+    if [ "$v" != "${_cdthrSet:-0}" ]; then
+      case "$v" in
+        [1-7]) _cdthrSet=$v; _cdthrOwned=false; _cdthrRestore=0
+               command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: observing phone level $v at $((t / 10)).$((t % 10))C; ownership=phone" || :;;
+      esac
     fi
     _cdthrT=$t
     flight_rec cd-thr || :
     left=$(( ${cooldownRatio[0]:-60} + ${cooldownRatio[1]:-30} ))
     case "$left" in ''|*[!0-9]*) left=90;; esac
+    span=$left
+    _cd_clock && { started=$_cdNow; end=$(( _cdNow + left )); } || :
     while [ "$left" -gt 0 ]; do
+      _cd_check || return 1
       present 2>/dev/null || { _cdthr_release; return 0; }
+      _wl_sync
       _fs_watch
       _cdthr_gone && { _cdthr_why; _cdthr_release now; return 0; }
-      sleep 3; left=$(( left - 3 ))
+      if [ -n "$end" ] && _cd_clock; then
+        remaining=$(( end - _cdNow ))
+        [ "$remaining" -ge "$left" ] || left=$remaining
+      fi
+      [ "$left" -gt 0 ] || break
+      if [ "$left" -gt 3 ]; then sleep 3; left=$(( left - 3 )); else sleep "$left"; left=0; fi
+      _cd_check || return 1
       flight_rec cd-thr || :
       v=; { read -r v < "$_cdthrN"; } 2>/dev/null || :
-      [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ] || continue
       t=$(temp_now)
+      # Thermal feedback must not wait for the binary charge/pause cycle duration.
+      elapsed=$(( span - left ))
+      [ -n "$started" ] && _cd_clock && elapsed=$(( _cdNow - started )) || :
+      case "${t:-x}" in
+        *[!0-9-]*|'') ;;
+        *) if [ "$want" != 1 ] && [ "$elapsed" -ge "${cdthrSettle:-15}" ] \
+             && [ "$t" -ge "$_cdthrT" ] && [ "$t" -ge $(( ${temperature[0]} * 10 )) ]; then
+             # Re-enter the existing write/readback, unsafe-step and session-loss checks.
+             command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: still warm after ${elapsed}s at $((t / 10)).$((t % 10))C - rechecking strength" || :
+             return 0
+           fi;;
+      esac
+      [ "$(_cdthr_rank "${v:-x}")" -lt "$(_cdthr_rank "$want")" ] || continue
       case "$v:${t:-x}" in
         [1-7]:*[!0-9-]*|[1-7]:) ;;
-        [1-7]:*) if [ "$t" -le "$_cdthrT" ] && ! _fs_unsafe "cooldown throttle eased: cool_down <- $v"; then
-                   [ "$f" = "$v" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v while the pack is not heating - following it" || :; }
-                   f=$v; want=$v; _cdthrSet=$v
+        [1-7]:*) if [ "$t" -le "$(( ${temperature[2]} * 10 ))" ] && ! _fs_unsafe "cooldown throttle eased: cool_down <- $v" && _cdthr_room "$v"; then
+                   [ "$f" = "$v" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v at or below recovery temperature - following it" || :; }
+                   f=$v; want=$v; _cdthrSet=$v; _cdthrOwned=false
                    continue
                  fi;;
       esac
+      if [ "${_cdthrOwned:-false}" != true ] || [ "$v" != "${_cdthrSet:-0}" ]; then _cdthrRestore=$v; fi
       if echo "$want" > "$_cdthrN" 2>/dev/null; then
-        [ -n "$r" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v, restored $want" || :; }
-        r=1; _cdthrSet=$want; _cdthrEaseT=$(date +%s)
+        _cdthrSet=$want; _cdthrOwned=true; _cdthrEaseT=$(date +%s)
+        n=; { read -r n < "$_cdthrN"; } 2>/dev/null || :
+        if [ "$n" = "$want" ]; then
+          [ -n "$r" ] || { command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: phone set cool_down $v, restored $want" || :; }
+          r=1
+          continue
+        fi
       fi
+      true > $TMPDIR/.cdthr-bad 2>/dev/null || :
+      command -v _wlog >/dev/null 2>&1 && _wlog "cooldown throttle: correction to $want unconfirmed - using fallback for this plug" || :
+      return 1
     done
     return 0
   }
@@ -2947,6 +3296,19 @@ if ! $_INIT; then
         [ "$start" -le 0 ] 2>/dev/null || start=$(( start - 1 ))
       fi
     fi
+    if [ -z "$_hold" ] && ${nativeMargin:-false} && [ "$stop" -le 98 ] 2>/dev/null && present 2>/dev/null; then
+      _nmc=$(batt_cap 2>/dev/null)
+      case "${_nmc:-x}" in ''|*[!0-9]*) _nmc=;; esac
+      if [ -n "$_nmc" ] && [ "$_nmc" -ge "$stop" ] && [ "$(cat $gcsl 2>/dev/null)" = "$(( stop + 1 ))" ] && [ "$(read_status 2>/dev/null)" = Charging ]; then
+        nativeMargin=false; _nmc=
+        command -v _wlog >/dev/null 2>&1 && _wlog "native stop margin off: charging restarted at ${stop}+1" || :
+      fi
+      if [ -n "$_nmc" ] && [ "$_nmc" -gt "$start" ] && [ "$(read_status 2>/dev/null)" != Charging ] \
+        && { [ "$_nmc" -le "$stop" ] || { [ "$_nmc" = "$(( stop + 1 ))" ] && [ "$(cat $gcsl 2>/dev/null)" = "$_nmc" ]; }; }
+      then
+        stop=$(( stop + 1 ))
+      fi
+    fi
     # 6.5.1-rc14 DEEP FIX (Pixel/Tensor fast-charge + wireless): IDEMPOTENT native sync. Only
     # chmod+write a level node that is NOT already at target. Re-writing charge_start_level /
     # charge_stop_level (and the chmod) on EVERY loop re-triggers the google_charger MSC state
@@ -3008,22 +3370,37 @@ if ! $_INIT; then
     # limit+2, keep holding until the cell drains to the limit or is unplugged.
     # Returns 1 (proceed normally) when the switch holds, below the limit,
     # unplugged, or in millivolt mode (capacity[3] > 100).
-    local pause=${capacity[3]:-100} cap n sw0 _lbflip _lbrc
-    [ "$pause" -le 100 ] 2>/dev/null || return 1
-    cap=$(batt_cap) 2>/dev/null || return 1
-    sw0="${chargingSwitch[0]-}"; sw0="${sw0##*/}"
-    if ! present || [ "$cap" -le "$pause" ]; then
+    local pause=${capacity[3]:-100} cap n sw0 _lbflip _lbrc _th=false _p _cut _pv _lbi
+    sw0="${chargingSwitch[0]-}"
+    # A thermal pause the selected switch could not confirm (.pausefail, set by disable_charging)
+    # gets the same verified input cut. sweet on USB_PD: battery/charging_enabled stops the main
+    # charger only, the bq2597x pump kept -2.7 A flowing from 40.0 to 41.4 C over max_temp 40.
+    present && [ -f $TMPDIR/.pausefail ] && _thermal_hold_active && _th=true
+    # Millivolt pause or unreadable gauge: only the thermal cut applies, and cap=pause=0 makes the
+    # release test below depend on the thermal hold alone.
+    if ! { [ "$pause" -le 100 ] 2>/dev/null && cap=$(batt_cap) 2>/dev/null; }; then
+      $_th || [ -f $TMPDIR/.leakcut ] || return 1
+      cap=0 pause=0
+    fi
+    if ${chDisabledByAcc:-false}; then _lbBase=${_lbBase:-$cap}; else _lbBase=; fi
+    if ! present || { [ "$cap" -le "$pause" ] && ! $_th; }; then
       [ -f $TMPDIR/.leakcut ] && {
         for n in input_suspend charge_disable batt_slate_mode op_disable_charge; do
-          [ "$n" = "$sw0" ] && continue
+          case "/$sw0" in */battery/$n) continue;; esac
           [ -w "battery/$n" ] && echo 0 > "battery/$n" 2>/dev/null || :
         done
+        while read -r _p _pv; do
+          [ -n "$_pv" ] && echo "$_pv" > "$_p" 2>/dev/null || :
+        done < $TMPDIR/.leakcut
         rm -f $TMPDIR/.leakcut 2>/dev/null || :
       }
-      rm -f $TMPDIR/.leakbad.* 2>/dev/null || :
+      rm -f $TMPDIR/.leakbad.* $TMPDIR/.leakcands $TMPDIR/.pausefail 2>/dev/null || :
       return 1
     fi
-    [ "$cap" -ge $(( pause + 2 )) ] || [ -f $TMPDIR/.leakcut ] || return 1
+    { [ "$cap" -ge $(( pause + 2 )) ] && { [ -f $TMPDIR/.pausefail ] || { ${chDisabledByAcc:-false} && [ "$cap" -gt "$_lbBase" ]; }; }; } \
+      || [ -f $TMPDIR/.leakcut ] || $_th || return 1
+    # Offline charging mode: a cut reads as an unplug and powers the phone off (in_charger_mode).
+    ! in_charger_mode || return 1
     # rc21: VERIFY the cut before claiming it holds. Writable != working: on an oplus
     # OnePlus 8 the only present candidate is input_suspend, which the firmware re-enables
     # (AMPS grades it "dropped current briefly then firmware RE-ENABLED -> would OVERCHARGE").
@@ -3032,33 +3409,61 @@ if ! $_INIT; then
     # actually stopped, and if it did not, revert the node and move on to the next candidate.
     # A node that failed is marked for this boot (tmpfs) so the daemon does not re-write and
     # revert it on every loop; the marks clear with the cut when the cell is back at the limit.
-    for n in input_suspend charge_disable batt_slate_mode op_disable_charge; do
-      [ "$n" = "$sw0" ] && continue
-      [ -w "battery/$n" ] || continue
-      [ -f "$TMPDIR/.leakbad.$n" ] && continue
+    #
+    # Candidates: the battery/* cut family, then this phone's own binary switches from ch-switches
+    # (sweet: firmware re-enables input_suspend, and only bq2597x-standalone/charging_enabled stops
+    # its USB_PD pump). Each is "node cut-value". The node's previous value goes into .leakcut and is
+    # what both the revert and the release write back, so a foreign setting is never overwritten.
+    # The node already holding is re-verified; any other node already at its cut value is not ours.
+    # Each failed candidate costs a full not_charging wait, so at most 3 new ones per loop: the
+    # caller's shutdown_temp check must keep running while a long list is worked through.
+    local _k _held= _hpv= _tries=0
+    { for n in input_suspend charge_disable batt_slate_mode op_disable_charge; do
+        case "/$sw0" in */battery/$n) ;; *) echo "battery/$n 1";; esac
+      done
+      [ ! -f $TMPDIR/ch-switches ] || awk -v sw=" ${chargingSwitch[*]-} " \
+        '!index(sw, " " $1 " ") && NF==3 && (($2=="1"&&$3=="0")||($2=="0"&&$3=="1")) {print $1, $3}' $TMPDIR/ch-switches
+    } 2>/dev/null | awk '!s[$1]++' > $TMPDIR/.leakcands
+    [ -s $TMPDIR/.leakcut ] && read -r _held _hpv < $TMPDIR/.leakcut || :
+    while read -r _p _cut; do
+      [ -w "$_p" ] || continue
+      _k=$TMPDIR/.leakbad.${_p//\//_}
+      [ -f "$_k" ] && continue
       # rc21: this is a RAW write, so it never passed through write()'s blacklist check and the
       # backup cut could seize a node that had already taken the phone down. Device-proven on a
       # Mi A3: seconds after the daemon released and dropped a blocked input_suspend, this loop
       # wrote 1 to it again and left charging cut by a node ACC may no longer touch. Same bypass
       # class as sync_native_limit on Tensor. The release loop above stays unconditional --
       # letting go of a node is always safe, taking one is not.
-      if command -v sw_blacklisted >/dev/null 2>&1 && sw_blacklisted "battery/$n"; then continue; fi
-      echo 1 > "battery/$n" 2>/dev/null
+      if command -v sw_blacklisted >/dev/null 2>&1 && sw_blacklisted "$_p"; then continue; fi
+      if [ "$_p" = "$_held" ]; then
+        _pv=$_hpv
+      else
+        _pv=; { read -r _pv < "$_p"; } 2>/dev/null || :
+        [ -n "$_pv" ] && [ "$_pv" != "$_cut" ] || continue
+      fi
+      echo "$_cut" > "$_p" 2>/dev/null
       # not_charging() consumes the global `flip` (flip_sw sets it, the next not_charging
       # eats it). This verification is an ad-hoc probe, NOT part of that handoff, so save
       # and restore it -- otherwise a pending flip context could be swallowed here.
       _lbflip="${flip-}"
-      if not_charging; then _lbrc=0; else _lbrc=1; fi
+      _lbrc=1; for _lbi in 1 2 3 4 5 6 7 8 9 10; do if not_charging; then _lbrc=0; break; fi; sleep 1; done
       flip="$_lbflip"
       if [ $_lbrc -eq 0 ]; then
-        touch $TMPDIR/.leakcut
-        warn_once_per leakcut 21600 "⚠️ ACC: your charging switch leaked past the ${capacity[3]:-?}% limit; holding a reversible input cut until the battery is back at the limit."
+        echo "$_p $_pv" > $TMPDIR/.leakcut
+        if $_th; then
+          warn_once_per thermcut 21600 "⚠️ ACC: your charging switch did not stop charging at the ${temperature[1]:-?}°C temperature limit; holding a reversible input cut until the battery cools to ${temperature[2]:-?}°C."
+        else
+          warn_once_per leakcut 21600 "⚠️ ACC: your charging switch leaked past the ${capacity[3]:-?}% limit; holding a reversible input cut until the battery is back at the limit."
+        fi
         return 0
       fi
-      echo 0 > "battery/$n" 2>/dev/null || :
-      true > "$TMPDIR/.leakbad.$n" 2>/dev/null || :
-      warn_once_per "leakbad$n" 21600 "⚠️ ACC: the backup cut '$n' did not stop charging on this phone (firmware re-enabled it); trying the next one."
-    done
+      echo "$_pv" > "$_p" 2>/dev/null || :
+      [ "$_p" != "$_held" ] || rm -f $TMPDIR/.leakcut 2>/dev/null || :
+      true > "$_k" 2>/dev/null || :
+      warn_once_per "leakbad${_p//\//_}" 21600 "⚠️ ACC: the backup cut '$_p' did not stop charging on this phone (firmware re-enabled it); trying the next one."
+      _tries=$(( _tries + 1 )); [ $_tries -lt 3 ] || return 1
+    done < $TMPDIR/.leakcands
     return 1
   }
 
@@ -3081,201 +3486,6 @@ if ! $_INIT; then
     rekick_usb stall
   }
 
-
-  _vf_log() {
-    mkdir -p $dataDir/logs 2>/dev/null || :
-    echo "$(date '+%m-%d %H:%M:%S' 2>/dev/null) $*" >> $dataDir/logs/vfloat.log 2>/dev/null || :
-    if [ "$(wc -l < $dataDir/logs/vfloat.log 2>/dev/null || echo 0)" -gt 400 ]; then
-      tail -n 200 $dataDir/logs/vfloat.log > $dataDir/logs/vfloat.log.t 2>/dev/null \
-        && mv -f $dataDir/logs/vfloat.log.t $dataDir/logs/vfloat.log 2>/dev/null || :
-    fi
-  }
-
-  _vf_rd() {
-    local v=
-    { read -r v < "$1"; } 2>/dev/null || :
-    case "$v" in ''|*[!0-9]*) return 1;; esac
-    echo "$v"
-  }
-
-  _vf_at_limit() {
-    _ge_pause_cap || { [ "${capacity[3]:-0}" -le 100 ] 2>/dev/null && _ge_pause_cap_raw; }
-  }
-
-  _vf_wr() {
-    echo "$2" > "$1" 2>/dev/null
-  }
-
-  _vf_nodes() {
-    local d
-    [ -z "${_vfFV-}" ] || return 0
-    for d in ${VF_PS:-/sys/class/power_supply}/charger ${VF_PS:-/sys/class/power_supply}/battery; do
-      if [ -w "$d/constant_charge_voltage_max" ] && [ -w "$d/constant_charge_current_max" ]; then
-        _vfFV=$d/constant_charge_voltage_max; _vfFCC=$d/constant_charge_current_max
-        _vfCC=${VF_PS:-/sys/class/power_supply}/battery/charge_counter
-        _vfVB=${VF_PS:-/sys/class/power_supply}/battery/voltage_now
-        return 0
-      fi
-    done
-    return 1
-  }
-
-  vfloat_restore() {
-    local s= f= c=
-    [ -f $dataDir/.vfloat-stock ] || { _vfOn=; return 0; }
-    { read -r s f < $dataDir/.vfloat-stock; } 2>/dev/null || :
-    if _vf_nodes; then
-      if ! { present 2>/dev/null && _vf_at_limit 2>/dev/null; }; then
-        c=$(_vf_rd $TMPDIR/.vf-fcc-chg) && f=$c
-      fi
-      case "$s" in ''|*[!0-9]*) ;; *) _vf_wr "$_vfFV" "$s" || :;; esac
-      case "$f" in ''|*[!0-9]*) ;; *) _vf_wr "$_vfFCC" "$f" || :;; esac
-    fi
-    rm -f $dataDir/.vfloat-stock
-    _vf_log "released (${1:-?}): voltage $(_vf_rd "${_vfFV:-/x}" || echo ?) uV, charge current $(_vf_rd "${_vfFCC:-/x}" || echo ?) uA"
-    command -v _wlog >/dev/null 2>&1 && _wlog "voltage float released (${1:-?})" || :
-    _vfOn=; _vfObs=
-    return 0
-  }
-
-  _vf_bad() {
-    echo "$*" > $dataDir/.vfloat-bad 2>/dev/null || :
-    vfloat_restore "$*"
-    _vf_log "not used again on this phone: $* (delete $dataDir/.vfloat-bad to allow it)"
-  }
-
-  vfloat_step() {
-    local now cap stop cc v t d el a b ocv n lm lc lx
-    _vf_nodes || return 0
-    if [ -z "${_vfSeed-}" ]; then
-      _vfSeed=1
-      if ! grep -q ' mV at ' $dataDir/.vfloat-learned 2>/dev/null && grep -q ', holding$' $dataDir/logs/vfloat.log 2>/dev/null; then
-        lm=$(awk '/engaged at [0-9]+%/ { c=$0; sub(/.*engaged at /,"",c); sub(/%.*/,"",c); next }
-          / released / { c=""; next }
-          /, holding$/ && c!="" { m=$0; sub(/.* at /,"",m); sub(/ mV, holding$/,"",m); p=m" mV at "c"%" }
-          END { if (p!="") print p }' $dataDir/logs/vfloat.log 2>/dev/null)
-        if [ -n "$lm" ]; then echo "$lm" > $dataDir/.vfloat-learned 2>/dev/null || :
-        else [ -f $dataDir/.vfloat-learned ] || echo "from vfloat.log" > $dataDir/.vfloat-learned 2>/dev/null || :; fi
-      fi
-    fi
-    now=$(date +%s)
-    if [ -z "${_vfOn-}" ] && [ -f $dataDir/.vfloat-stock ]; then vfloat_restore "left over from an earlier run"; fi
-    if ! present 2>/dev/null || ! online 2>/dev/null; then
-      [ -z "${_vfOn-}" ] || vfloat_restore unplugged
-      _vfObs=; rm -f $TMPDIR/.vf-skip 2>/dev/null || :
-      return 0
-    fi
-    if [ -z "${_vfOn-}" ] && ! _vf_at_limit 2>/dev/null; then
-      a=$(_vf_rd "$_vfFCC") && [ "$a" -gt 0 ] && echo "$a" > $TMPDIR/.vf-fcc-chg 2>/dev/null || :
-    fi
-    cap=$(batt_cap 2>/dev/null) || cap=
-    case "$cap" in ''|*[!0-9]*) return 0;; esac
-    stop=${capacity[3]:-100}
-    t=$(temp_now 2>/dev/null) || t=
-    case "$t" in ''|*[!0-9-]*) t=999;; esac
-    cc=$(_vf_rd "$_vfCC") || cc=
-
-    if [ -n "${_vfOn-}" ]; then
-      if [ -f $dataDir/.vfloat-off ]; then vfloat_restore "turned off by the user"; return 0; fi
-      if _le_resume_cap 2>/dev/null; then vfloat_restore "charging resumed"; return 0; fi
-      if [ "$cap" -gt $(( stop + 1 )) ] 2>/dev/null; then
-        true > $TMPDIR/.vf-skip 2>/dev/null || :
-        vfloat_restore "battery rose to $cap%, above the $stop% limit"; return 0
-      fi
-      if [ "$t" -ge $(( ${temperature[0]:-40} * 10 )) ] 2>/dev/null; then vfloat_restore "battery warm ($((t / 10)) C)"; return 0; fi
-      if [ -n "${maxChargingVoltage[0]-}" ]; then vfloat_restore "a charging voltage limit is set by the user"; return 0; fi
-      a=$(_vf_rd "$_vfFV") || a=
-      b=$(_vf_rd "$_vfFCC") || b=
-      if [ "$a" != "$_vfAct" ] || [ "$b" != "$_vfFc" ]; then
-        [ $(( now - ${_vfRwT:-0} )) -le 600 ] || { _vfRw=0; _vfRwT=$now; }
-        _vfRw=$(( ${_vfRw:-0} + 1 ))
-        _vf_log "the phone changed the float (voltage $a, current $b), set again ($_vfRw)"
-        if [ "$_vfRw" -ge 4 ]; then _vf_bad "the phone rewrote the voltage or current 4 times in 10 min"; return 0; fi
-        _vf_wr "$_vfFV" "$_vfTgt" || :; _vf_wr "$_vfFCC" 1000000 || :
-        _vfAct=$(_vf_rd "$_vfFV") || _vfAct=; _vfFc=$(_vf_rd "$_vfFCC") || _vfFc=
-        return 0
-      fi
-      [ -n "$cc" ] || return 0
-      d=$(( cc - _vfC0 )); el=$(( now - _vfT0 ))
-      [ "$el" -ge 120 ] || return 0
-      if [ "$d" -ge 2000 ] && [ "$_vfTgt" -gt "$_vfFloor" ]; then
-        _vfTgt=$(( _vfTgt - 10000 ))
-      elif [ "$d" -le -2000 ] && [ "$_vfTgt" -lt "$_vfCeil" ]; then
-        _vfTgt=$(( _vfTgt + 10000 )); _vfCeilT=
-      elif [ "$d" -le -2000 ]; then
-        [ -n "${_vfCeilT-}" ] || _vfCeilT=$now
-        if [ $(( now - _vfCeilT )) -ge 1200 ]; then
-          true > $TMPDIR/.vf-skip 2>/dev/null || :
-          vfloat_restore "still draining after 20 min at the highest safe voltage; the load is more than the charger gives, trying again on the next plug"
-          return 0
-        fi
-        _vf_log "window ${el}s: battery $(( d * 3600 / el / 1000 )) mA at the highest safe voltage $(( _vfAct / 1000 )) mV"
-        _vfC0=$cc; _vfT0=$now
-        return 0
-      else
-        [ "$el" -ge 600 ] || return 0
-        _vf_log "window ${el}s: battery $(( d * 3600 / el / 1000 )) mA at $(( _vfAct / 1000 )) mV, holding"
-        [ -f $dataDir/.vfloat-learned ] || _vf_log "learned: this phone's hold needs the float, later plugs engage it without the 10 min drain test"
-        echo "$(( _vfAct / 1000 )) mV at $cap%" > $dataDir/.vfloat-learned 2>/dev/null || :
-        _vfC0=$cc; _vfT0=$now; _vfCeilT=
-        return 0
-      fi
-      _vf_wr "$_vfFV" "$_vfTgt" || :
-      _vfAct=$(_vf_rd "$_vfFV") || _vfAct=
-      _vf_log "window ${el}s: battery $(( d * 3600 / el / 1000 )) mA, float now $(( _vfAct / 1000 )) mV"
-      _vfC0=$cc; _vfT0=$now
-      return 0
-    fi
-
-    [ ! -f $dataDir/.vfloat-off ] && [ ! -f $dataDir/.vfloat-bad ] && [ ! -f $TMPDIR/.vf-skip ] || return 0
-    [ -z "${maxChargingVoltage[0]-}" ] || return 0
-    [ -n "$cc" ] || return 0
-    if ! _vf_at_limit 2>/dev/null || [ "$t" -ge $(( ${temperature[0]:-40} * 10 )) ] 2>/dev/null; then _vfObs=; return 0; fi
-    v=$(_vf_rd "$_vfVB") || return 0
-    if [ -z "${_vfObs-}" ]; then
-      _vfObs=1; _vfOC0=$cc; _vfOT0=$now; echo "$v" > $TMPDIR/.vf-v 2>/dev/null || :
-      return 0
-    fi
-    echo "$v" >> $TMPDIR/.vf-v 2>/dev/null || :
-    el=$(( now - _vfOT0 ))
-    if [ -f $dataDir/.vfloat-learned ]; then [ "$el" -ge 60 ] || return 0; else [ "$el" -ge 600 ] || return 0; fi
-    d=$(( cc - _vfOC0 ))
-    if [ "$d" -gt -3000 ] && [ ! -f $dataDir/.vfloat-learned ]; then
-      [ "${_vfQuiet-}" = 1 ] || _vf_log "held at $cap%: the battery lost $(( -d / 1000 )) mAh in $(( el / 60 )) min ($(( -d * 3600 / el / 1000 )) mA), no float needed"
-      _vfQuiet=1; _vfObs=
-      return 0
-    fi
-    _vfQuiet=
-    n=$(wc -l < $TMPDIR/.vf-v 2>/dev/null || echo 0)
-    ocv=$(sort -n $TMPDIR/.vf-v 2>/dev/null | sed -n "$(( (n + 1) / 2 ))p")
-    case "$ocv" in ''|*[!0-9]*) _vfObs=; return 0;; esac
-    a=$(_vf_rd "$_vfFV") || { _vfObs=; return 0; }
-    b=$(_vf_rd "$_vfFCC") || b=0
-    _vfTgt=$(( ocv / 10000 * 10000 ))
-    lm=; lc=; { read -r lm lx lx lc < $dataDir/.vfloat-learned; } 2>/dev/null || :
-    lc=${lc%\%}
-    case "${lm:-x}:${lc:-x}" in
-      *[!0-9:]*) ;;
-      *) [ $(( cap - lc )) -le 1 ] && [ $(( lc - cap )) -le 1 ] && [ $(( lm * 1000 )) -lt "$_vfTgt" ] && _vfTgt=$(( lm * 1000 )) || :;;
-    esac
-    [ "$_vfTgt" -le $(( a - 50000 )) ] || _vfTgt=$(( (a - 50000) / 10000 * 10000 ))
-    if [ "$_vfTgt" -lt 3600000 ]; then _vfObs=; return 0; fi
-    _vfCeil=$(( _vfTgt + 30000 )); [ "$_vfCeil" -le $(( a - 50000 )) ] || _vfCeil=$(( (a - 50000) / 10000 * 10000 ))
-    _vfFloor=$(( _vfTgt - 50000 ))
-    echo "$a $b" > $dataDir/.vfloat-stock 2>/dev/null || return 0
-    _vf_wr "$_vfFV" "$_vfTgt" || :
-    _vf_wr "$_vfFCC" 1000000 || :
-    _vfAct=$(_vf_rd "$_vfFV") || _vfAct=
-    _vfFc=$(_vf_rd "$_vfFCC") || _vfFc=
-    if [ -z "$_vfAct" ] || [ "$_vfAct" -gt $(( _vfTgt + 15000 )) ] || [ "$_vfAct" -lt $(( _vfTgt - 15000 )) ] || [ "$_vfFc" != 1000000 ]; then
-      _vfOn=1; _vf_bad "the charger did not accept the float (asked $_vfTgt uV / 1000000 uA, reads ${_vfAct:-?} / ${_vfFc:-?})"
-      return 0
-    fi
-    _vfOn=1; _vfC0=$cc; _vfT0=$now; _vfRw=0; _vfRwT=$now; _vfCeilT=; _vfObs=
-    _vf_log "engaged at $cap%$([ -f $dataDir/.vfloat-learned ] && echo ' (learned)'): the hold lost $(( -d / 1000 )) mAh in $(( el / 60 )) min ($(( -d * 3600 / el / 1000 )) mA); resting $(( ocv / 1000 )) mV ($n samples); float $(( _vfAct / 1000 )) mV, 1000 mA; phone's own: $a uV / $b uA"
-    command -v _wlog >/dev/null 2>&1 && _wlog "voltage float engaged at $(( _vfAct / 1000 )) mV" || :
-    return 0
-  }
 
   native_verify_backstop() {
     # 6.5.1: the native %-limit is normally firmware-enforced, but a churned charge session
@@ -3592,6 +3802,30 @@ if ! $_INIT; then
   }
 
 
+  _band_hold() {
+    local hp=
+    $offMid || return 1
+    [ -f $TMPDIR/.minCapMax ] || { read -r hp < $TMPDIR/.capHold && [ "$hp" = "${capacity[3]}" ]; } 2>/dev/null || return 1
+    _lt_pause_cap && _gt_resume_cap
+  }
+
+  _cap_mark() {
+    echo "${capacity[3]}" 2>/dev/null > $TMPDIR/.capHold || :
+  }
+
+
+  _wl_sync() {
+    local st=
+    if ! ${nativeLimit:-false} && ! ${chDisabledByAcc:-false} && present 2>/dev/null; then
+      read -r st < ${battStatus:-battery/status} 2>/dev/null || :
+      [ "$st" != Charging ] || { echo "accd 300000000000" 2>/dev/null > /sys/power/wake_lock || :; _wlHeld=true; }
+    elif ${_wlHeld:-false}; then
+      echo accd 2>/dev/null > /sys/power/wake_unlock || :
+      _wlHeld=false
+    fi
+  }
+
+
   generic_rearm() {
     # rc24 (stable.6.3): generic (non-Pixel) counterpart to native_unlatch. Some charging
     # switches (input_suspend, */current_max 0, */charging_enabled 0, etc.) hold their
@@ -3606,6 +3840,7 @@ if ! $_INIT; then
     $nativeLimit && return 0 || :
     $freshPlug || return 0
     [ ! -f $TMPDIR/.minCapMax ] || return 0
+    ! _band_hold || return 0
     _lt_pause_cap || return 0
     # rc22: a fresh plug below the capacity limit is not a reason to charge a pack that is over
     # max_temp. Without this, re-plugging a hot phone re-arms the switch and the thermal pause has
@@ -3666,7 +3901,7 @@ if ! $_INIT; then
   # provided it runs BEFORE sync_native_limit writes the level to the firmware.
   idle_apps_check() {
     [ -n "${idleApps[0]-}" ] || return 0
-    dumpsys activity top | sed -En 's/(.*ACTIVITY )(.*)(\/.*)/\2/p'       | tail -n 1 | grep -E "$(echo ${idleApps[*]} | sed 's/ /|/g; s/,/|/g')" >/dev/null \
+    dumpsys activity top | sed -En 's/(.*ACTIVITY )(.*)(\/.*)/\2/p'       | tail -n 1 | grep -E "$(echo ${idleApps[*]} | sed 's/[ ,][ ,]*/|/g; s/^|//; s/|$//')" >/dev/null \
       && pause_now || :
   }
 
@@ -3743,6 +3978,10 @@ if ! $_INIT; then
   }
 
   _srccfg() {
+    local heldSwitch
+    heldSwitch=("${chargingSwitch[@]-}")
+    # Capture BEFORE sourcing: a concurrent edit must cause another check, never look loaded.
+    _cfgStamp=$(cksum < "$config" 2>/dev/null) || _cfgStamp=
     # Sourcing a config with a SYNTAX error (a truncated / half-written file from a
     # non-atomic external writer -- e.g. an unclosed `capacity=(` left by `echo >`,
     # `sed -i`, or a third-party app killed mid-write) is FATAL in mksh: the parse
@@ -3806,6 +4045,18 @@ if ! $_INIT; then
       # to the last complete config; if we have none yet, leave the in-memory config
       # as-is rather than abort.
       _srcgood
+    fi
+    # Keep the actuator that actually cut power until its release is confirmed. Replacing it
+    # during a binary hold would leave the old cut latched and later resume the wrong switch.
+    if ! ${nativeLimit:-false} && ${chDisabledByAcc:-false} && [ -n "${heldSwitch[0]-}" ] \
+      && [ "${chargingSwitch[*]-}" != "${heldSwitch[*]}" ]; then
+      if [ "${_cfgPendingSwitch-unset}" != "${chargingSwitch[*]-}" ]; then
+        command -v _wlog >/dev/null 2>&1 && _wlog "switch edit pending release: active=${heldSwitch[*]}, requested=${chargingSwitch[*]-auto}" || :
+      fi
+      _cfgPendingSwitch="${chargingSwitch[*]-}"
+      chargingSwitch=("${heldSwitch[@]}")
+    else
+      unset _cfgPendingSwitch
     fi
   }
 
@@ -4256,6 +4507,8 @@ if ! $_INIT; then
   done
   nativeLimit=false
   { [ -n "$gcsl" ] && [ ! -f $dataDir/.no-native-limit ]; } && nativeLimit=true
+  nativeMargin=false
+  $nativeLimit && [ "$(getprop ro.soc.manufacturer 2>/dev/null)" != Google ] && nativeMargin=true
 
 
   # fix#305/#308: boot blacklist. If a charging node kernel-panicked / hard-rebooted
@@ -4263,6 +4516,7 @@ if ! $_INIT; then
   # misc-functions.sh) blacklists it here so it is never re-probed and cannot loop-panic
   # the device again. Guarded: a no-op if the probe is absent, and never fatal.
   command -v journal_check >/dev/null 2>&1 && { journal_check || :; } || :
+  rm -f "$dataDir/.hold-switch-stock" "$dataDir/.hold-test-lease" "$dataDir/.hold-auto" "$dataDir/.hold-auto-on" "$dataDir/.hold-auto-budget" "$dataDir/.hold-auto-learned" "$dataDir/.hold-auto-pending" "$dataDir/.hold-auto-rejected" "$dataDir/.hold-recovery-hot" "$dataDir/.hold-recovery-deadline" "$dataDir/.vfloat-on" "$dataDir/.vfloat-off" "$dataDir/.vfloat-bad" "$dataDir/.vfloat-stock" "$dataDir/.vfloat-learned" "$dataDir/logs/vfloat.log" "$dataDir/logs/hold-auto-history.log" "$dataDir/logs/hold-auto-last.txt" "$dataDir/logs/float-guard-last.txt" "$dataDir/logs/float-guard-sample.txt" 2>/dev/null || :
 
   apply_on_boot
   [[ "${maxChargingVoltage[*]-}" != *::*::* ]] || touch $TMPDIR/.volt-custom 2>/dev/null || :
@@ -4463,6 +4717,7 @@ if ! $_INIT; then
   else
     online 2>/dev/null && ( cycle_switches on ) >/dev/null 2>&1 || :
   fi
+  _initSwitchConfig="${chargingSwitch[*]-}"
   ctrl_charging
   exit $?
 

@@ -189,6 +189,7 @@ not_charging() {
   local wsLog=$dataDir/logs/working-switches.log
 
   [[ "$chargingSwitch" = *\ -- ]] && chargingSwitch="${chargingSwitch% --}" || battStatusOverride=
+  chargingSwitch=${chargingSwitch#/sys/class/power_supply/}
 
   case "$currFile" in
     */current_now|*/?attery?verage?urrent) [ "${ampFactor:-${ampFactor_:-}}" != 1000000 ] || idleThreshold=${idleThreshold}000;;
@@ -199,6 +200,7 @@ not_charging() {
     for i in $(seq $_STI); do
       if [ "$switch" = off ]; then
         ! status ${1-} || {
+          [ "$_status" != Idle ] || { sleep 5; status ${1-} || continue; }
           sw=$(grep "\[[id]\] $chargingSwitch" $wsLog 2>/dev/null || :)
           while :; do
             j=$(echo $_status | sed -E 's/^(.).*/\1/; s/I/i/; s/D/d/')
@@ -285,22 +287,69 @@ present_f() {
   printf '%s\n' "$_presentF"
 }
 
+# Is this */present node evidence of an attached cable? Takes a path relative to
+# /sys/class/power_supply or an absolute one, so the daemon, `acc -t` and "charge once" all ask the
+# same question.
+present_node() {
+  local d=${1%present} v= p= r= tc=
+  # MTK charger-manager PRESENT means its charger device exists, not cable presence.
+  # Use its ONLINE evidence instead; other supplies' PRESENT still survives input cuts.
+  case "$1" in mtk-master-charger/present|*/mtk-master-charger/present)
+    v=; { read -r v < ${d}online; } 2>/dev/null || :
+    case "$v" in 0|1) return 1;; esac;;
+  esac
+  v=; { read -r v < $1; } 2>/dev/null || :
+  [ "$v" = 1 ] || return 1
+  # A PRESENT=1 whose own supply shows no input AND reads exactly 0V is a chip that exists, not a
+  # cable. duchamp (MT6897) unplugged: usb/present=1, usb/online=0, usb/voltage_now=0, and ACC
+  # held the phone as plugged for 11h. An input cut keeps VBUS: across 190 field bundles every
+  # cable-in present=1 with online=0 (munch under input_suspend=1, Pixel firmware holds, Samsung
+  # "Not charging") read 4.4-9V, and a missing or unreadable voltage node changes nothing.
+  v=; { read -r v < ${d}online; } 2>/dev/null || :
+  # The Type-C class answers "is a cable attached" itself: portN-partner exists only while something
+  # is plugged in, and power_role names the sink. duchamp (test63) showed voltage_now is no proof:
+  # unplugged it latched 5018 for 77min beside present=1, and charging on PD it read 0 in 575 of 591
+  # samples. A Pixel 6a drops port0-partner 1s before usb/online on unplug. A partner where the phone
+  # is the source (an OTG accessory) is not a charger. Trusted only once this boot has seen partner +
+  # sink with the supply online, so a kernel that registers ports but never partners keeps the
+  # voltage rule below and an input-cut hold is never read as an unplug.
+  case "$1" in wireless/present|*/wireless/present) ;; *)
+    for p in /sys/class/typec/port[0-9]*; do
+      case "${p##*/}" in *-*) continue;; esac
+      [ -e "$p" ] || continue
+      tc=none
+      [ -e "$p-partner" ] || continue
+      r=; { read -r r < $p/power_role; } 2>/dev/null || :
+      case "$r" in *"[source]"*) ;; *sink*) tc=sink; break;; esac
+    done
+    if [ "$v" = 1 ]; then
+      [ "$tc" != sink ] || [ -f ${TMPDIR:-/dev/.vr25/acc}/.typec-ok ] || : > ${TMPDIR:-/dev/.vr25/acc}/.typec-ok 2>/dev/null || :
+    elif [ -n "$tc" ] && [ -f ${TMPDIR:-/dev/.vr25/acc}/.typec-ok ]; then
+      [ "$tc" = sink ] && return 0 || return 1
+    fi;;
+  esac
+  if [ "$v" != 1 ]; then
+    v=; { read -r v < ${d}voltage_now; } 2>/dev/null || :
+    [ "$v" != 0 ] || return 1
+  fi
+  # Samsung sec_battery (batt_slate_mode) reports its wireless receiver as present=1 with nothing
+  # attached, and publishes the attached cable type in battery/online, where 1 means none. SM-F946B
+  # unplugged: wireless/present=1, every */online=0, battery/online=1. Trusting that present held
+  # Android's masked status at "AC powered" after every unplug.
+  case "$1" in wireless/present|*/wireless/present)
+    if [ -f ${d%wireless/}battery/batt_slate_mode ]; then
+      v=; { read -r v < ${d%wireless/}battery/online; } 2>/dev/null || :
+      [ "$v" != 1 ] || return 1
+    fi;;
+  esac
+  return 0
+}
+
 present() {
-  local i= v=
+  local i=
   [ -n "${_presentF+x}" ] || present_f >/dev/null
   for i in $_presentF; do
-    v=
-    { read -r v < $i; } 2>/dev/null || :
-    case "$v" in 1) ;; *) continue;; esac
-    # Samsung sec_battery (batt_slate_mode) reports its wireless receiver as present=1 with nothing
-    # attached, and publishes the attached cable type in battery/online, where 1 means none. SM-F946B
-    # unplugged: wireless/present=1, every */online=0, battery/online=1. Trusting that present held
-    # Android's masked status at "AC powered" after every unplug.
-    if [ "$i" = wireless/present ] && [ -f battery/batt_slate_mode ]; then
-      v=; { read -r v < battery/online; } 2>/dev/null || :
-      [ "$v" != 1 ] || continue
-    fi
-    return 0
+    present_node $i && return 0
   done
   # rc22b: nothing reported present=1, and that is NOT proof the cable is out.
   #

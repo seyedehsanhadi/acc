@@ -83,9 +83,14 @@ printf '%s' "$_pr" | grep -q 'seen' \
 printf '%s' "$_pr" | grep -q '^  online$' \
   && ok "and the fallback is online(), as designed" \
   || no "present() no longer defers to online"
-printf '%s' "$_pr" | grep -q 'read -r' \
-  && ok "present() reads nodes with a builtin" \
+_pn=$(body present_node "$BI")
+printf '%s' "$_pr" | grep -q 'present_node' && printf '%s' "$_pn" | grep -q 'read -r' \
+  && ok "present() reads nodes with a builtin (via present_node)" \
   || no "present() does not use a read builtin"
+n=$(forky "$_pn")
+[ -n "$_pn" ] && [ "${n:-0}" -eq 0 ] 2>/dev/null \
+  && ok "present_node is fork-free" \
+  || no "present_node contains $n forking construct(s) - present() runs once a second"
 
 # ---- the loops that call them once a second ------------------------------------------------------
 for fn in _nap _nap_idle _nap_hold; do

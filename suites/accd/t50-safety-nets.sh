@@ -68,7 +68,7 @@ _s=$(xf leak_backstop "$AD")
 printf '%s' "$_s" | grep -q 'sw0' \
   && ok "leak_backstop identifies the configured switch before sweeping" \
   || no "leak_backstop does not identify the configured switch"
-printf '%s' "$_s" | grep -q '\[ "$n" = "$sw0" \] && continue' \
+printf '%s' "$_s" | grep -q 'case "/$sw0" in \*/battery/$n) continue;; esac' \
   && ok "and SKIPS it, so the deliberate hold is never released" \
   || no "leak_backstop could release the very switch ACC is holding"
 printf '%s' "$_s" | grep -q 'leakcut' \
@@ -78,7 +78,7 @@ printf '%s' "$_s" | grep -q 'leakcut' \
 printf '%s' "$_s" | grep -q 'echo 0 >' \
   && ok "sweeps in the enable direction only (writes 0 to disable-nodes)" \
   || no "leak_backstop does not write the enable value"
-printf '%s' "$_s" | grep -qE '\! present \|\| \[ "\$cap" -le "\$pause" \]' \
+printf '%s' "$_s" | grep -qE '\! present \|\| \{? ?\[ "\$cap" -le "\$pause" \]' \
   && ok "only runs when unplugged or below the pause level - never mid-hold" \
   || no "leak_backstop is not gated on the unplugged/below-pause condition"
 

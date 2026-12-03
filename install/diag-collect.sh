@@ -17,7 +17,52 @@
 id=acc; domain=vr25
 E=/data/adb/$domain/$id; DD=/data/adb/$domain/${id}-data; T=/dev/.$domain/$id
 PKG=mattecarra.accapp
-SCHEMA=2; COLLECTOR=2.0
+SCHEMA=2; COLLECTOR=2.2
+
+# BatteryService simulation freezes more than the fields ACC deliberately changes.
+_diag_framework() {
+  local file=$1 updates=unknown mask=unknown owner=no override=no status= level= counter= captured=
+  mask=$(printf '%s\n' "${_V_cap:-}" | awk '{print $5}')
+  case "$mask" in true|false) ;; *) mask=unknown;; esac
+  [ ! -f "$T/.mask-on" ] || owner=yes
+  [ ! -f "$T/.dsys-override" ] || override=yes
+  if grep -q '^Current Battery Service state:' "$file" 2>/dev/null; then
+    updates=live
+    grep -q 'UPDATES STOPPED' "$file" && updates=stopped
+  fi
+  status=$(sed -n 's/^  status: //p' "$file" 2>/dev/null | head -1)
+  level=$(sed -n 's/^  level: //p' "$file" 2>/dev/null | head -1)
+  counter=$(sed -n 's/^  Charge counter: //p' "$file" 2>/dev/null | head -1)
+  captured=$(sed -n 's/^captured_epoch=//p' "$file" 2>/dev/null | head -1)
+  echo "  framework: capacity_mask=$mask; updates=$updates; ACC mask marker=$owner; override marker=$override"
+  echo "             status=${status:-unknown} level=${level:-unknown} counter=${counter:-unknown} [dumpsys battery; captured_epoch=${captured:-unknown}]"
+  echo "  hardware : status=$(cat "$_PSB/status" 2>/dev/null) level=$(cat "$_PSB/capacity" 2>/dev/null) current_raw=$(cat "$_PSB/current_now" 2>/dev/null) counter_raw=$(cat "$_PSB/charge_counter" 2>/dev/null) [$_PSB; captured_epoch=$(date +%s)]"
+  if [ "$updates" = stopped ]; then
+    echo "  (!) Android battery simulation can leave vendor charging details stale; separate snapshots do not establish physical charging or drain."
+    if [ "$mask" = true ] && [ "$owner" = yes ]; then
+      echo "      ACC Capacity Mask is configured and marked active; disabling Capacity Mask restores normal HAL updates."
+    else
+      echo "      Mask ownership is unconfirmed; inspect cooldown or other battery-simulation callers before assigning a cause."
+    fi
+  fi
+}
+
+_diag_temp_spoof() {
+  awk -v TH="$1" -v BS="$2" -v MD="$3" '
+    FILENAME == TH && /^shell_[a-z]*=-?[0-9]+$/ { split($0, a, "="); v = (a[2] + 0) / 1000; if (v > -40 && v < 100 && (sh == "" || v < sh)) sh = v; next }
+    FILENAME == TH && /^battery=-?[0-9]+$/ { split($0, a, "="); v = a[2] + 0; if (v >= 1000 || v <= -1000) bz = v / 1000; next }
+    FILENAME == BS && /UPDATES STOPPED/ { frozen = 1; next }
+    FILENAME == BS && /^  PhoneTemp: -?[0-9]+$/ { pt = $2 / 10; next }
+    FILENAME == BS && /^  temperature: -?[0-9]+$/ { fw = $2 / 10; next }
+    FILENAME == MD && $NF == "enabled" && tolower($1) ~ /temp|therm|cool|heat/ { mods = mods " " $1 }
+    END {
+      n = 0
+      if (pt != "" && sh != "" && sh - pt >= 10) { n++; printf "  (!) PhoneTemp (vendor shell temperature) reads %.1f C while the coolest shell sensor reads %.1f C: possible spoof (see modules below). The charger firmware then charges as if the phone were cold.\n", pt, sh }
+      if (!frozen && fw != "" && bz != "" && (fw - bz >= 8 || bz - fw >= 8)) { n++; printf "  (!) Android battery temperature %.1f C disagrees with the battery sensor %.1f C: possible spoof (see modules below); ACC temperature limits may act on the wrong value.\n", fw, bz }
+      if (mods != "") printf "  enabled temperature/thermal modules:%s\n", mods
+      if (!n) print "  no temperature spoof seen"
+    }' "$1" "$2" "$3" 2>/dev/null || echo "  check skipped (input missing)"
+}
 
 # ---- mode + flags ----
 MODE=quick; SAMPLE=false; SAMPLE_SECS=20
@@ -43,12 +88,15 @@ esac; done
 # Sources are named rather than tiered inline: one list is auditable in a glance, and the alternative
 # is a mode test wrapped around forty scattered calls.
 _QUICK='
- state.json config.txt config-active.txt acc-journals.txt amps-verified.txt
+ state.json state-after-sample.json acc-logs/write-ledger-after-sample.txt acc-logs/flight-after-sample.log
+ acc-logs/accd-trace-after-sample.txt config.txt config-active.txt acc-journals.txt amps-verified.txt android/dmesg-after-sample.txt
  charging/acc-i.txt charging/power-supply.txt charging/switches.txt
  acc-logs/flight.log acc-logs/warnings.log acc-logs/write.log acc-logs/write-ledger.txt
- acc-logs/shutdown-trace.log acc-logs/accd-trace-tail.txt acc-logs/acc-cli-trace-tail.txt
+ acc-logs/shutdown-trace.log acc-logs/thermal-decisions.log acc-logs/thermal-decisions-after-sample.log acc-logs/accd-trace-tail.txt acc-logs/acc-cli-trace-tail.txt
  acc-logs/backup-module.prop acc-logs/plugins.txt acc-logs/schedules.txt
  acc-logs/daemon-events.log acc-state.txt charging/units-sample.txt
+ acc-logs/fs-learned.txt acc-logs/fs-drop-dmesg.txt
+ acc-logs/cdthr-ceiling.txt acc-logs/cdthr-r.txt acc-logs/cdthr-steps.txt
  env/runtime-state.txt env/daemon-detail.txt env/modules.txt env/env.txt
  reboot/bootreason.txt reboot/reboot-history.txt
  crash/acca-last-crash.txt crash/acca-breadcrumbs.txt
@@ -197,7 +245,7 @@ tailcpf(){ _want "$1" || { man "SKIP   $2 (not in quick tier -- run --full)"; re
   else man "ABSENT $2 (${3})"; fi; }
 
 # ---- filter patterns (scope: charging / reboot / root) ----
-DMPAT='charg|batt|therm|power_supply|health|usb|smb|fg_|qpnp|qcom-battery|pmic|vote|jeita|max77|pca9468|google,charger|vooc|dash|warp|oplus|hvdcp|usbpd|usb_pd|typec|pd_active|pdo|panic|oom|watchdog|reboot|fault|die |hang|over.?volt|under.?volt|undervolt|over.?heat|shutdown|overlay|ovl_|erofs| acc|vr25'
+DMPAT='charg|batt|therm|power_supply|health|usb|smb|fg_|qpnp|qcom-battery|pmic|vote|jeita|max77|pca9468|google,charger|vooc|dash|warp|oplus|hvdcp|usbpd|usb_pd|typec|pd_active|pdo|panic|oom|watchdog|reboot|fault|die |hang|over.?volt|under.?volt|undervolt|over.?heat|shutdown|overlay|ovl_|erofs| acc|vr25|fb_notifier_callback|ws_fb_notify_callback'
 # PRIVACY: logcat is scoped to OUR app + charging/kernel ONLY. Generic error/exception/crash lines from
 # THIRD-PARTY apps are deliberately NOT matched -- that is where user PII would live. Our own crash stack
 # comes from the crash buffer (crash/logcat-crash.txt) + acca-last-crash.txt, not from other apps' logs.
@@ -326,6 +374,7 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         _susp_node="${_V_gcsl}/charge_stop_level"
         _susp_now=$(cat "$_V_gcsl/charge_stop_level" 2>/dev/null | head -1)
         _susp_want="$_V_pause"
+        case "$_V_pause" in ''|*[!0-9]*) _susp_alt= ;; *) _susp_alt=$(( _V_pause + 1 )) ;; esac
       elif [ -n "$_V_swn" ] && [ -e "$_V_swp" ]; then
         _susp_node="$_V_swn"; _susp_want="$_V_swoff"
         _susp_now=$(cat "$_V_swp" 2>/dev/null | head -1)
@@ -340,7 +389,7 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         _susp_node="battery/input_suspend"; _susp_want=1
         _susp_now=$(cat $_PSB/input_suspend 2>/dev/null)
       fi
-      if [ -n "$_susp_now" ] && [ "$_susp_now" = "$_susp_want" ]; then _susp=1; else _susp=0; fi
+      if [ -n "$_susp_now" ] && { [ "$_susp_now" = "$_susp_want" ] || [ "$_susp_now" = "${_susp_alt:-x}" ]; }; then _susp=1; else _susp=0; fi
       if [ "$_V_pause" -ge 100 ]; then echo "  (!) charge limit pause=${_V_pause}% [capacity=($_V_cap)] -> NO protective limit (charges to full)"; _vn=$((_vn+1))
       elif [ -n "$_V_batt" ] && [ "$_V_batt" -gt "$_V_pause" ]; then
         if [ "$_susp" = 1 ]; then echo "  (!) pause=${_V_pause}% below level ${_V_batt}% + ${_susp_node}=${_susp_now} (off) -> charging HELD at the limit (raise it to charge higher)"
@@ -349,16 +398,12 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
       else echo "  charge limit: stops ${_V_pause}% / resumes ${_V_resume}% [capacity=($_V_cap)], now ${_V_batt:-unknown}%"; fi
     else echo "  (?) capacity=($_V_cap) present but pause field did not parse -> read config.txt directly"; fi
   else echo "  (?) config.txt capacity NOT readable -> CANNOT verify the charge limit (see config.txt / init.log)"; _vn=$((_vn+1)); fi
-  # live overcharge: backed by battery status+level+pause (all raw-captured)
-  # Only an overcharge if the switch is NOT held. A held switch plus status=Charging is a lying
-  # status node (what battStatusWorkaround exists for) or idle/bypass mode, not a runaway charge.
-  if [ -n "$_V_batt" ] && [ -n "$_V_pause" ] && [ "$_V_batt" -gt "$_V_pause" ] && [ "$_V_status" = Charging ] && [ "${_susp:-0}" != 1 ]; then echo "  (!) status=Charging at ${_V_batt}% ABOVE pause ${_V_pause}% -> overcharging now (daemon not holding)"; _vn=$((_vn+1)); fi
+  # Status and switch readback expose a policy mismatch, not physical charging.
+  # Some kernels keep reporting Charging while the charge counter falls.
+  if [ -n "$_V_batt" ] && [ -n "$_V_pause" ] && [ "$_V_batt" -gt "$_V_pause" ] && [ "$_V_status" = Charging ] && [ "${_susp:-0}" != 1 ]; then echo "  (!) status=Charging at ${_V_batt}% ABOVE pause ${_V_pause}% -> policy/status mismatch; confirm actual charging from current polarity and charge-counter trend before attributing a failed hold"; _vn=$((_vn+1)); fi
   # crash/reboot: backed by the captured signals + the crash/ and reboot/ folders
-  # System thermal throttle. charge_control_limit is a THERMAL mitigation level owned by the ROM,
-  # NOT by ACC -- ACC never writes it. A user on a 9V charger seeing 5V/2A has no way to tell that
-  # apart from an ACC fault, and the bundle already captured both numbers without ever saying so
-  # (field report, curtana/crDroid: level 8/10 + Thermal Status 4 while asking why ACC throttled
-  # him). Report the raw pair and let the level speak; assert nothing we did not read.
+  # Report the raw control level. A value alone does not identify its writer or effect:
+  # ACC's set_temp_level and switch tests can write it as well as vendor policy.
   # ...unless ACC itself is driving that node. On an oplus OnePlus 8 the working charging switch
   # IS charge_control_limit (0 on, 4 off), so a held limit reads 4 of 4 and this line would have
   # blamed the ROM for a cut ACC made on purpose. When ACC owns the node, say nothing: silence is
@@ -369,34 +414,39 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
   case "${_V_ccl:-}${_V_cclm:-}" in *[!0-9]*|'') : ;; *)
     if [ "$_V_cclm" -gt 0 ] && [ "$_V_ccl" -gt 0 ]; then
       _V_ts=$(dumpsys thermalservice 2>/dev/null | sed -n 's/^Thermal Status: *//p' | head -1)
-      echo "  (!) system thermal throttle: charge_control_limit=${_V_ccl} of ${_V_cclm}${_V_ts:+, Android Thermal Status=$_V_ts} -> the ROM is limiting charge rate, NOT ACC (ACC never writes this node). Charge cool/screen-off to compare."
+      echo "  (!) reported control level: charge_control_limit=${_V_ccl} of ${_V_cclm}${_V_ts:+, Android Thermal Status=$_V_ts} -> writer, meaning and charging effect are unproven from this snapshot; correlate ACC writes, vendor events and measured battery flow."
       _vn=$((_vn+1))
     fi
   ;; esac
+  if [ -f "$DD/.restrict-nobind" ]; then
+    _V_rqproof=$(head -c 256 "$DD/.restrict-nobind" 2>/dev/null)
+    case "$_V_rqproof" in
+      'v2 '*) echo "  current  : ACC input-current fallback was selected using measured charging evidence: $_V_rqproof";;
+      *) echo "  current  : ACC input-current fallback has legacy evidence without a charging-direction check; restriction preserved, original cause unverified: $_V_rqproof";;
+    esac
+  fi
   # Oplus (Realme/OPPO/OnePlus) fast charge is run by its own chip, and the kernel logs why that chip
   # stopped. The RMX3370 "fast charge gone, replug does not help" report was VOOC_NOTIFY_NORMAL_TEMP_FULL:
   # the fast phase reached its voltage limit at 59%, the phone went to normal charging, and its thermal
   # cool_down=5 capped that at 2A. Answering it took a full dmesg read by hand. Informational only: it
   # does not count against "all clear", and it prints nothing on phones without these lines.
-  _V_von=$(dmesg 2>/dev/null | grep -o 'VOOC_NOTIFY_[A-Z_]*' | tail -1)
-  _V_vcd=$(dmesg 2>/dev/null | grep -o 'cool_down = [0-9]*' | tail -1 | tr -dc 0-9)
+  _V_von=$(dmesg 2>/dev/null | grep 'VOOC_NOTIFY_[A-Z_]*' | tail -1)
   if [ -n "$_V_von" ]; then
-    case "$_V_von" in
-      *FULL) echo "  vendor   : fast-charge chip reported $_V_von -> the PHONE ended fast charging at its own voltage limit and switched to normal charging (a replug retries for a few seconds, then drops again). Normal behaviour, not ACC.${_V_vcd:+ Its thermal cool_down level is $_V_vcd.}" ;;
-      *) echo "  vendor   : fast-charge chip last reported $_V_von${_V_vcd:+, thermal cool_down level $_V_vcd} (see android/dmesg-full.txt)" ;;
-    esac
+    echo "  vendor   : last kernel event: $_V_von"
+    echo "             vendor-reported event; freshness and cause require correlation with ACC writes and hardware telemetry"
   fi
   _V_cdn=
   for _n in /sys/class/oplus_chg/battery/cool_down /sys/devices/virtual/oplus_chg/battery/cool_down; do
     [ -f "$_n" ] && { _V_cdn=$_n; break; }
   done
   if [ -n "$_V_cdn" ]; then
-    _V_fcg=off
-    if [ -f "$DD/.fcguard-off" ] || [ -f "$T/.fcguard-off" ]; then _V_fcg=on; fi
+    _V_fcg=enabled
+    if [ -f "$DD/.fcguard-off" ] || [ -f "$T/.fcguard-off" ]; then _V_fcg=disabled; fi
     _V_thn=$(grep -c 'cooldown throttle' "$T/.write-ledger" 2>/dev/null)
     _V_thl=$(grep 'cooldown throttle' "$T/.write-ledger" 2>/dev/null | tail -1)
-    _V_thf=$([ -f "$T/.cdthr-bad" ] && echo ' (fell back to the pause cycle on this plug)')
-    echo "  cooldown : cool_down now=$(cat "$_V_cdn" 2>/dev/null) | cooldown during fast charge=$_V_fcg | ACC throttle events this boot=${_V_thn:-0}${_V_thf}${_V_thl:+ | last: $_V_thl}"
+    _V_thf=$([ -f "$T/.cdthr-bad" ] && echo ' (vendor throttle unavailable for this plug; binary fallback depends on the guard)')
+    echo "  cooldown : cool_down now=$(cat "$_V_cdn" 2>/dev/null) | fast-charge toggle guard=$_V_fcg | ACC throttle events this boot=${_V_thn:-0}${_V_thf}${_V_thl:+ | last: $_V_thl}"
+    echo "             configured $(grep -m1 '^cooldownRatio=' "$DD/config.txt" 2>/dev/null); current node readback does not prove effective cooling"
   fi
   # Vendor battery authentication. On Xiaomi the kernel gates HIGH-VOLTAGE charging on a battery
   # check; fail it and the phone holds a 5V contract forever no matter what the charger offers, and
@@ -426,7 +476,7 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
   $_crashSeen && { echo "  (!) fresh crash/ANR/native captured -> see crash/"; _vn=$((_vn+1)); }
   $_rebootSeen && { echo "  (!) abnormal reboot signalled (sys.boot.reason=$(getprop sys.boot.reason)) -> see reboot/"; _vn=$((_vn+1)); }
   # all-clear ONLY if we actually verified daemon UP and read the limit -- never a blind reassurance
-  [ "$_vn" = 0 ] && [ "$_dOK" = 1 ] && [ "$_capOK" = 1 ] && echo "  all clear: daemon up, charge limit read and normal, no fresh crash or abnormal reboot"
+  [ "$_vn" = 0 ] && [ "$_dOK" = 1 ] && [ "$_capOK" = 1 ] && echo "  snapshot checks: daemon up, charge limit read and normal, no fresh crash or abnormal reboot"
   echo
   echo "[identity]"
   echo "  device : $(getprop ro.product.device) / $(getprop ro.product.model) / SoC $(getprop ro.board.platform)"
@@ -486,11 +536,8 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
   # charge state beside it -- but nothing read it, so the one question the report asked went
   # unanswered while its evidence sat in the bundle.
   #
-  # The daemon cannot answer it either: flight_rec is called untagged everywhere (accd.sh:1125), so
-  # every line reads "loop". The log records STATE, never a decision. What it does record is enough
-  # to settle the question by inference: if field 12 says ACC read 47C while max_temp was 45 and the
-  # next samples still say Charging with chDisabledByAcc=false, then ACC saw the temperature and did
-  # not act -- which is the finding. Cheap, too: awk over a file that is already in the bundle.
+  # Flight rows precede policy execution and read temperature independently of the
+  # decision. Consecutive hot rows warrant investigation, not a cutoff verdict.
   #
   # Temperature unit: raw kernel value, so >=100 is deci-C (251 = 25.1C) and below that is whole C.
   # tempFactor is not applied here -- it is in the config beside this, and guessing with it would
@@ -505,7 +552,7 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
               split(C,c," "); pcap=c[4]
               first=0; gap=0; plug=0; unplug=0; n=0; tmin=99999; tmax=-99999
               hotmax=0; hotmax_charging=0; hotshut=0; hotshut_on=0; over=0; prevpres=""; pgap=0; unk=0
-              prevmono=-1; sgap=0; ugap=0; slept=0; nslp=0 }
+              prevmono=-1; prevcnt=-1; sgap=0; ugap=0; slept=0; nslp=0 }
       FILENAME!=FL { if ($3=="start") starts[++ns]=$1+0; next }
       NF<4 { next }
       { n++; ts=$1+0; cap=$2+0; st4=$4; pres=$6+0; dis=$7; raw=$12
@@ -525,12 +572,34 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
             else { nslp++; slept+=ts-prevts-awake; if (ts-prevts > sgap) sgap=ts-prevts }
           }
           else if (ts-prevts > ugap) ugap=ts-prevts }
+        boundary=0
+        for (i=1;i<=ns;i++) if (starts[i]>prevts && starts[i]<=ts) boundary=1
+        if (mono>=0 && prevmono>=0 && mono<prevmono) boundary=1
         prevmono=mono
         prevts=ts; last=ts; lastcap=cap
         if (prevpres!="" && pres==1 && prevpres==0) plug++
         if (prevpres!="" && pres==0 && prevpres==1) unplug++
         prevpres=pres
         charging = (st4=="Charging" && dis=="false")
+        if ($8=="cd-thr") cdthr++
+        if ($8=="cd-hold") cdhold++
+        # Pair only uninterrupted recorded hold/charge phases in the same daemon run.
+        if ($8=="cd-hold" && pres==1) {
+          if (!cdpending) { cdstart=ts; cdmono=mono; cdpending=1 }
+        } else {
+          if ($8=="cd-charge" && pres==1 && cdpending && ts>=cdstart && (mono<0 || cdmono<0 || mono>=cdmono)) {
+            cdrestart=0
+            for (i=1;i<=ns;i++) if (starts[i]>cdstart && starts[i]<=ts) cdrestart=1
+            if (!cdrestart) {
+              cdseconds=ts-cdstart
+              if (!cdpairs || cdseconds<cdmin) cdmin=cdseconds
+              if (cdseconds>cdmax) cdmax=cdseconds
+              cdpairs++
+            }
+          }
+          cdpending=0
+        }
+        if ($8=="cd-charge" || $8=="cd-wait") cdcharge++
         # Judge each line against the limits in force WHEN IT WAS WRITTEN: fields 13-15 on a current
         # daemon. An older line has none, and the config in the bundle only speaks for lines written
         # after its last change -- anything earlier ran under limits nobody recorded, so it is left
@@ -538,15 +607,47 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         if (NF>=15 && $13!="") { lp=$13+0; lm=$14+0; ls=$15+0; known=1 }
         else if (CM>0 && ts>=CM) { lp=pcap+0; lm=mt+0; ls=st+0; known=1 }
         else { known=0; unk++ }
+        policyMismatch=(NF>=15 && CM>0 && ts>CM && $13!="" && lp!=pcap)
+        lastPolicy=lp
+        lowered=(known && prevlp!="" && lp<prevlp)
+        if (boundary || !known || (prevlp!="" && lp!=prevlp)) prevovch=0
+        if (boundary || !known || (prevlm!="" && lm!=prevlm)) prevhotch=0
+        prevlp=lp; prevlm=lm
+        cnt=(NF>=17 && $17 ~ /^[0-9]+$/) ? $17+0 : ((NF>=19 && $19 ~ /^[0-9]+$/) ? $19+0 : -1)
+        cntok=(cnt>=0 && prevcnt>=0 && !boundary)
+        conf=(st4=="Charging" && dis=="true" && known && lp>0 && cap>=lp)
+        if (st4=="Charging" && dis=="true" && !known) unkconflict++
+        # A sample with a counter but nothing to compare it with (window start, restart) is judged by
+        # the sample after it; only a sample with no counter at all leaves the conflict open.
+        if (conf && cnt<0) pauseconflict++
+        else if (conf && prevconf && cnt-prevcnt>0 && (cnt-prevcnt)*1000>prevcnt) confrise++
+        prevcnt=cnt; prevconf=conf
+        on=$5+0
+        if (pres==1 && prevon==1 && on==0 && dis=="false" && known && lp>0 && lp<=100 && cap>lp && !boundary) fwcut++
+        prevon=(pres==1 ? on : -1)
         ovch = (known && charging && lp>0 && cap>lp)
+        # Preserve displayed excursions even when the state is Idle/Discharging.
+        # A percentage rise alone does not establish current flowing into the battery.
+        # A limit lowered below the battery leaves it above the new limit until use brings it down.
+        # Those readings are not excursions unless the level climbs again while Charging.
+        if (known && lp>0 && cap>lp && lowered) inh=cap
+        if (!(known && lp>0 && cap>lp)) inh=0
+        else if (inh>0 && (cap<=inh || st4!="Charging")) { capinh++; if (cap>inh) inh=cap }
+        else inh=0
+        if (known && lp>0 && cap>lp && inh==0) {
+          capover++
+          if (cap-lp>peakExcess) {
+            peakExcess=cap-lp; peakCap=cap; peakLimit=lp; peakTime=ts; peakState=st4
+            peakCurrent=$3; peakCounter=(NF>=19 && $19!="" ? $19 : "unknown")
+          }
+        }
+        if (ovch) observedover++
         if (ovch && prevovch) over++
         prevovch = ovch
         if (raw ~ /^-?[0-9]+$/ && raw != "") {
           tc = (raw+0 >= 100 || raw+0 <= -100) ? (raw+0)/10 : raw+0
           if (tc<tmin) tmin=tc; if (tc>tmax) tmax=tc
-          # The sample that FIRST reads >=max_temp is the one the pause decision acts on, so it is
-          # logged as still charging by construction. Only a hot+charging sample that FOLLOWS another
-          # one means the pause did not happen (RMX3370 bundle: 41.1C charging, next loop Idle).
+          # Count observations only; the decision can use a different sensor reading.
           hotch = (known && lm>0 && tc>=lm && charging)
           if (known && lm>0 && tc>=lm) { hotmax++; if (hotch && prevhotch) hotmax_charging++ }
           prevhotch = hotch
@@ -565,6 +666,14 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
         if (rgap>600)
           printf "  daemon   : %.0fmin plugged gap spans a daemon start (reboot or restart), not a hung loop\n", rgap/60
         printf "  plugged  : %d plug-in, %d unplug events; battery %d%% at the end\n", plug, unplug, lastcap
+        if (cdthr+cdhold+cdcharge>0)
+          printf "  cooldown : throttle samples=%d, pause samples=%d, charge samples=%d; phase tags describe ACC actions, not verified physical power flow\n", cdthr, cdhold, cdcharge
+        if (cdpairs>0)
+          printf "  cooldown timing: completed pauses=%d; recorded hold-to-charge span %d-%d s elapsed; excludes incomplete phases and known restarts, not proof of physical power flow\n", cdpairs, cdmin, cdmax
+        if (pauseconflict>0)
+          printf "  (!) state: %d samples at or above the pause limit have ACC pause flag true with kernel status Charging and no charge counter to settle it; reconcile current evidence before judging whether charging stopped\n", pauseconflict
+        if (unkconflict>0)
+          printf "  state    : %d samples written under unrecorded limits have ACC pause flag true with kernel status Charging; they are left out of the limit verdict\n", unkconflict
         if (unk>0)
           printf "  note     : %d older samples predate the last config change and carry no limits; the limit and thermal verdicts below skip them\n", unk
         if (tseen==0)
@@ -574,19 +683,31 @@ case "${_V_batt:-}" in ''|*[!0-9]*) _V_batt= ;; esac
           if (n==unk)
             print "  thermal  : no sample carries the limits it ran under -- no thermal verdict for this window"
           else if (hotmax==0 && hotshut==0)
-            printf "  thermal  : the pack never reached max_temp (%sC) while the daemon was watching -- a thermal complaint about THIS window has no basis in the data\n", mt
-          if (hotmax>0 && hotmax_charging==0)
-            printf "  thermal  : reached max_temp (%sC) on %d samples and charging was stopped every time -- the limit WORKED\n", mt, hotmax
-          if (hotmax_charging>0)
-            printf "  (!) thermal: ACC READ >=max_temp (%sC) on %d samples AND WAS STILL CHARGING a loop later on %d of them -- it saw the temperature and did not pause. This is the defect, not a missing reading.\n", mt, hotmax, hotmax_charging
+            printf "  thermal  : no recorded sample reached max_temp (%sC); hard cutoff was not exercised, and cooldown effectiveness is not established by this check\n", mt
+          if (hotmax>0)
+            printf "  thermal  : %d samples reached their recorded max_temp; %d consecutive hot Charging pairs. These pre-decision readings do not prove cutoff success or failure. Correlate thermal-decisions.log, write-ledger and battery current with timestamps.\n", hotmax, hotmax_charging
           if (hotshut>0)
-            printf "  (!) thermal: reached shutdown_temp (%sC) on %d samples (%d while charging) -- check acc-logs/shutdown-trace.log: an entry means ACC powered off, NO entry means it did not fire\n", st, hotshut, hotshut_on
+            printf "  (!) thermal: %d samples reached their recorded shutdown_temp (%d while charging); inspect shutdown-trace.log and boot evidence. A request is not proof of completed shutdown; missing trace is inconclusive.\n", hotshut, hotshut_on
         }
+        if (policyMismatch)
+          printf "  (!) policy: saved pause=%s, latest recorded daemon pause=%s at epoch %.0f after the config edit; the saved policy is not confirmed applied. Check config reload and daemon trace; hardware failure is not established.\n", pcap, lastPolicy, last
         if (n==unk)
           print "  limit    : no sample carries the limits it ran under -- no limit verdict for this window"
         else if (over>0)
           printf "  (!) limit : charging continued above the pause_capacity in force at the time on %d samples (now %s%%) -- the limit did not hold\n", over, pcap
-        else if (pcap>0) printf "  limit    : never charged past pause_capacity (%s%%) in this window\n", pcap
+        else if (confrise>0)
+          printf "  (!) limit : kernel status Charging at or above the pause_capacity in force with the charge counter rising on %d samples while ACC recorded charging as cut -- the cut did not stop current\n", confrise
+        else if (observedover>0)
+          print "  limit    : above-limit charging observed at boundaries; continuous enforcement failure not established (first observations, policy changes or restarts)"
+        else if (pauseconflict>0)
+          print "  limit    : conflicting pause state prevents confirming that the charge limit held; inspect current/counter evidence"
+        else if (pcap>0 && !policyMismatch) printf "  limit    : no recorded Charging state above the pause limits in force (saved pause %s); sampled states do not certify physical power flow\n", pcap
+        if (capover>0)
+          printf "  capacity : %d above-limit readings; largest excursion: observed capacity reached %s%s against pause %s at epoch %.0f, state=%s current_raw=%s counter_raw=%s; inspect current/counter trend before calling this continued charging\n",capover,peakCap,(peakLimit>100 ? "mV" : "%"),peakLimit,peakTime,peakState,peakCurrent,peakCounter
+        if (capinh>0)
+          printf "  capacity : %d readings sat above a pause limit that was lowered below the battery; it comes down to the new limit by use, which is not a charging fault\n", capinh
+        if (fwcut>0)
+          printf "  input    : the phone turned charger input off %d times with the cable in, each time with the battery above the pause limit in force and ACC holding no cut. That is the firmware charge limit of the phone, not ACC. When input returns Android sees a new plug-in and plays the charging sound; Settings > Sound > Charging sounds turns that off.\n", fwcut
       }' FS=' ' "$([ -f "$DD/logs/daemon-events.log" ] && echo "$DD/logs/daemon-events.log" || echo /dev/null)" FS=, "$DD/logs/flight.log" 2>/dev/null
   else
     echo "  NO FLIGHT LOG -- the daemon has written no charge history. Nothing here can be answered from behaviour; start with env/daemon-detail.txt."
@@ -681,7 +802,8 @@ grab charging/thermal.txt      "thermal (zones + throttle)" sh -c 'dumpsys therm
   while IFS== read -r _z _t; do echo "$_t=$(grep -m1 "^$_z=" "$TMPDIR/.tzv" 2>/dev/null | cut -d= -f2)"; done
   rm -f "$TMPDIR/.tzv"'
 grab charging/doze-power.txt   "doze/deviceidle + power (standby drain, schedule-miss)" sh -c 'echo "== deviceidle =="; dumpsys deviceidle 2>/dev/null; echo; echo "== power (head) =="; dumpsys power 2>/dev/null | head -120'
-grab charging/dumpsys-battery.txt "dumpsys battery (HAL snapshot)" sh -c 'dumpsys battery 2>/dev/null'
+grab charging/dumpsys-battery.txt "dumpsys battery (framework snapshot; may be simulated)" sh -c 'echo "captured_epoch=$(date +%s)"; dumpsys battery 2>/dev/null'
+{ echo; echo "[framework versus hardware]"; _diag_framework "$STAGE/charging/dumpsys-battery.txt"; } >> "$SUM"
 
 # --- reboot (persistent record always; raw dumps are CONDITIONAL) ---
 grab reboot/bootreason.txt "boot/reset reason: canonical + raw + history + PON/POFF latch + bootstat" sh -c '
@@ -702,6 +824,14 @@ cpf crash/acca-breadcrumbs.txt "AccA breadcrumbs (recent app events, flushed on 
 
 # --- ACC own logs (flight full = gold; repetitive ones tailed) ---
 cpf acc-logs/flight.log     "acc flight log (charge decisions; 100% unique)" "$DD/logs/flight.log"
+{
+  echo
+  echo '[flight evidence schema]'
+  echo 'Fields 17-19 (when present): selected capacity supply uevent charge_counter, uevent voltage_now, and charge_counter attribute, all raw.'
+  echo 'Collection-time source directory is battCapacity in env/runtime-state.txt; verify it remained unchanged before comparing older records.'
+  echo 'Empty means unavailable. Compare counter sources and capacity before trusting a trend; a flat or reset gauge is not proof of bypass. Fields 1-16 remain unchanged.'
+  echo 'Recorded at existing daemon wakes only: sleep gaps remain unobserved, and snapshots do not prove continuous USB power.'
+} >> "$SUM"
 cpf acc-logs/write.log      "acc write.log (panic-write ledger; reboot cause)" "$DD/logs/write.log"
 cpf acc-logs/warnings.log   "acc warnings" "$DD/warnings.log"
 # rc22: THE artifact for "my phone turned itself off". accd's shutdown() records the level,
@@ -711,6 +841,7 @@ cpf acc-logs/warnings.log   "acc warnings" "$DD/warnings.log"
 # did -- yet the collector never gathered it, so a report of an overnight power-off arrived with no
 # way to answer the question either way. Found chasing exactly such a report on a fleur.
 cpf acc-logs/shutdown-trace.log "acc shutdown trace (WAS IT ACC? every power-off and refusal, with the state at that moment)" "$DD/logs/shutdown-trace.log"
+cpf acc-logs/thermal-decisions.log "thermal predicate transitions: decision temperature, thresholds, latch, source and uptime; not actuator verification" "$DD/logs/thermal-decisions.log"
 # Kernel-side forensics for the same question: if ACC did NOT do it, these say who did.
 cpf kernel/last_kmsg.txt    "previous boot's kernel log (power-off / panic cause)" /proc/last_kmsg
 for _ps in /sys/fs/pstore/console-ramoops-0 /sys/fs/pstore/console-ramoops /sys/fs/pstore/dmesg-ramoops-0; do
@@ -725,12 +856,12 @@ else
   grab kernel/bootreason.txt "why the device last booted" sh -c "getprop | grep -iE 'bootreason|boot.reason|last.reboot' 2>/dev/null"
 fi
 cpf acc-logs/early-cap.log  "acc early-cap (boot-time charge guard)" "$DD/logs/early-cap.log"
-cpf acc-logs/fs-learned.txt "acc fast-charge drops: ACC writes that ended a fast-charge session, with counts" "$DD/.fs-learned"
+cpf acc-logs/fs-learned.txt "acc fast-charge drops: associated ACC writes and counts; causation unconfirmed" "$DD/.fs-learned"
+cpf acc-logs/cdthr-ceiling.txt "fast-charge ceiling: cell mV at the last early fast-charge ends after a throttle ease" "$DD/.cdthr-ceiling"
+cpf acc-logs/cdthr-r.txt "battery resistance learned from ACC throttle steps, mOhm" "$DD/.cdthr-r"
+cpf acc-logs/cdthr-steps.txt "measured charge current per cool_down level, mA" "$DD/.cdthr-steps"
 cpf acc-logs/fs-drop-dmesg.txt "kernel log at the last fast-charge drop" "$DD/logs/fs-drop-dmesg.txt"
-cpf acc-logs/vfloat.log "acc voltage float: every engage, adjustment and release with the reason" "$DD/logs/vfloat.log"
-cpf acc-logs/vfloat-stock.txt "acc voltage float: the phone's own voltage/current saved while a float is on" "$DD/.vfloat-stock"
-cpf acc-logs/vfloat-bad.txt "acc voltage float: why it is not used on this phone" "$DD/.vfloat-bad"
-cpf acc-logs/vfloat-learned.txt "acc voltage float: this phone engages it at once on every plug" "$DD/.vfloat-learned"
+
 tailcpf acc-logs/init-tail.log    "acc init (recent)"    "$DD/logs/init.log" 800
 tailcpf acc-logs/install-tail.log "acc install (recent)" "$DD/logs/install.log" 800
 _acd=$(ls -t $T/accd-*.log 2>/dev/null | head -1); [ -n "$_acd" ] && tailcpf acc-logs/accd-trace-tail.txt "accd loop trace (recent)" "$_acd" 1500
@@ -739,12 +870,12 @@ _acd=$(ls -t $T/accd-*.log 2>/dev/null | head -1); [ -n "$_acd" ] && tailcpf acc
 # else. A OnePlus 8 Pro bundle carried a 141 KB CLI trace that no bundle ever collected, so the
 # one command under investigation was the one thing missing. Excludes accd-*.log, taken above.
 _acl=$(ls -t $T/acc-*.log 2>/dev/null | grep -v '/accd-' | head -1); [ -n "$_acl" ] && tailcpf acc-logs/acc-cli-trace-tail.txt "acc CLI trace (recent) - where a failed acc -s is recorded" "$_acl" 1500
-grab acc-logs/schedules.txt "scheduled profiles: what fired today, what it ran, and any failed attempts" sh -c 'echo "== now: $(date +%H:%M:%S) =="; if [ -d '"$T"'/schedules ]; then for s in '"$T"'/schedules/*; do [ -e "$s" ] || continue; echo "-- ${s##*/} --"; cat "$s" 2>/dev/null; done; else echo "(no schedules directory - nothing has fired since boot)"; fi; echo "== at lines in the config =="; grep -n "^:" "'"$DD"'/config.txt" 2>/dev/null || echo "(none)"' 
+grab acc-logs/schedules.txt "scheduled profiles: what fired today, what it ran, and any failed attempts" sh -c 'echo "== now: $(date +%H:%M:%S) =="; if [ -d '"$T"'/schedules ]; then for s in '"$T"'/schedules/*; do [ -e "$s" ] || continue; echo "-- ${s##*/} --"; cat "$s" 2>/dev/null; done; else echo "(no acc -s schedule has fired since boot; AccA schedules run through djs, see djs.txt)"; fi; echo "== AccA schedule failures =="; ls -l "'"$DD"'"/logs/.sched-fail-* 2>/dev/null || echo "(none)"; echo "== at lines in the config =="; grep -n "^:" "'"$DD"'/config.txt" 2>/dev/null || echo "(none)"' 
 cpf acc-logs/write-ledger.txt "write-ledger (tmpfs)" "$T/.write-ledger"
 [ -x "$T/acca" ] && timeout 20 "$T/acca" -j > /dev/null 2>&1 || :
 cpf state.json  "daemon state snapshot" "$T/state.json"
 cpf acc-logs/daemon-events.log "daemon starts, exits (code) and stop requests (who asked)" "$DD/logs/daemon-events.log"
-grab acc-state.txt "switch ownership and learned facts (lock, last good switch, unit, blacklists, -d marker)" sh -c 'for f in '"$DD"'/.user-locked '"$DD"'/.last-good-switch '"$DD"'/.current-unit '"$DD"'/.rediscover '"$DD"'/.rekick-off '"$DD"'/.no-probe '"$T"'/.d-stopped '"$T"'/.sw-blacklist '"$T"'/.acc-f-config '"$T"'/.hvcontract '"$T"'/.dpol; do if [ -e "$f" ]; then echo "== ${f##*/}: $(head -c 300 "$f" 2>/dev/null | tr "
+grab acc-state.txt "switch ownership and learned facts (lock, last good switch, unit, blacklists, -d marker)" sh -c 'for f in '"$DD"'/.user-locked '"$DD"'/.last-good-switch '"$DD"'/.current-unit '"$DD"'/.rediscover '"$DD"'/.rekick-off '"$DD"'/.no-probe '"$T"'/.d-stopped '"$T"'/.sw-blacklist '"$T"'/.acc-f-config '"$T"'/.hvcontract '"$T"'/.dpol '"$T"'/.pausefail '"$T"'/.capHold '"$T"'/.leakcut '"$T"'/.leakbad.*; do if [ -e "$f" ]; then echo "== ${f##*/}: $(head -c 300 "$f" 2>/dev/null | tr "
 " " ")"; else echo "-- ${f##*/}: absent"; fi; done'
 if _want charging/units-sample.txt; then
   { echo "3 samples, 2s apart: every supply's current/input/online/present/voltage + battery status (unit and sign evidence)"
@@ -821,6 +952,7 @@ grab env/modules.txt "installed root modules (what else could interact)" sh -c '
     mid=$(grep -m1 "^id=" "$m/module.prop" 2>/dev/null | cut -d= -f2); mv=$(grep -m1 "^version=" "$m/module.prop" 2>/dev/null | cut -d= -f2)
     st=enabled; [ -f "$m/disable" ] && st=DISABLED; [ -f "$m/remove" ] && st=TO-REMOVE
     echo "$mid  $mv  $st"; done'
+{ echo; echo "[temperature spoof]"; _diag_temp_spoof "$STAGE/charging/thermal.txt" "$STAGE/charging/dumpsys-battery.txt" "$STAGE/env/modules.txt"; } >> "$SUM"
 grab env/env.txt "environment (mount/applets/module dir/flags)" sh -c '
   echo "== /system mount =="; awk "\$2 ~ /^\/system/ {print \"  \"\$2\" -> \"\$3}" /proc/mounts | sort -u
   echo "== applets =="; for a in logcat dumpsys getprop start-stop-daemon flock setsid timeout pgrep bzip2 toybox busybox; do command -v $a >/dev/null 2>&1 && echo "  $a: $(command -v $a)"; done
@@ -881,7 +1013,7 @@ grab env/daemon-detail.txt "daemon process state (all PIDs=concurrency, stat=D=h
 # last three product bugs (polarity unstable latch, native limit latched, temp hold) turned on
 # exactly these values. Together they are under 2 KB, so there is no reason not to carry them.
 grab env/runtime-state.txt "daemon LATCHES: learned polarity, current source, native holds, last good switch, warn flags (the values, not the filenames)" sh -c '
-  for _f in '"$T"'/.batt-interface.sh '"$T"'/.config '"$T"'/.cc-src '"$T"'/.cc_then '"$T"'/.bc-cache             '"$T"'/.mcc '"$T"'/.dummy-mcc '"$T"'/.dummy-temp '"$T"'/.nthot '"$T"'/.nvheld '"$T"'/.dpol             '"$T"'/.nap-ref '"$T"'/acc.lock '"$T"'/ch-curr-ctrl-files '"$T"'/.hvcontract '"$T"'/.hvrecover             '"$DD"'/.se-polarity '"$DD"'/.se-cc '"$DD"'/.last-good-switch '"$DD"'/.user-locked             '"$DD"'/.reboot-archived-boot '"$DD"'/.mtk-currentcmd-revert; do
+  for _f in '"$T"'/.batt-interface.sh '"$T"'/.config '"$T"'/.cc-src '"$T"'/.cc_then '"$T"'/.bc-cache             '"$T"'/.mcc '"$T"'/.dummy-mcc '"$T"'/.dummy-temp '"$T"'/.nthot '"$T"'/.nvheld '"$T"'/.dpol             '"$T"'/.nap-ref '"$T"'/acc.lock '"$T"'/ch-curr-ctrl-files '"$T"'/.hvcontract '"$T"'/.hvrecover             '"$DD"'/.se-polarity '"$DD"'/.se-cc '"$DD"'/.last-good-switch '"$DD"'/.user-locked             '"$DD"'/.reboot-archived-boot '"$DD"'/.mtk-currentcmd-revert '"$DD"'/.restrict-nobind '"$T"'/.rq-over '"$T"'/.rq-over-key; do
     [ -e "$_f" ] || continue
     echo "-- ${_f} --"; head -c 2048 "$_f" 2>/dev/null; echo; done
   echo "-- warn flags --"
@@ -1008,25 +1140,31 @@ if $SAMPLE; then
   # THE TICK IS `read`, A BUILTIN. Six `cat`s per second measured 60s of wall clock for a sample
   # calling itself 20 seconds -- the sample was three times longer than it claimed. Piping uevent
   # through grep was no better (measured 12s vs 13s per 10 ticks); parsing it with the shell's own
-  # `read` is 3s. battery/uevent carries every field; input_suspend is not a uevent property, so it
-  # is read only where the file exists.
-  _SUPN=$_PSB/input_suspend; [ -f "$_SUPN" ] || _SUPN=
-  _CHGN=; for _n in charger main main-charger; do [ -f /sys/class/power_supply/$_n/current_now ] && { _CHGN=/sys/class/power_supply/$_n/current_now; break; }; done
-  _INN=; for _n in usb/input_current_now usb/current_now; do [ -f /sys/class/power_supply/$_n ] && { _INN=/sys/class/power_supply/$_n; break; }; done
-  { echo "${SAMPLE_SECS}s read-only sample (level status current voltage temp counter charge_done input_suspend charger-current ${_CHGN:-none} input-current ${_INN:-none}):"
-    i=0; while [ $i -lt "$SAMPLE_SECS" ]; do
-      _L= _S= _I= _V= _T= _C= _D= _G= _N=
-      while IFS== read -r _k _v; do case "$_k" in
-        POWER_SUPPLY_CAPACITY) _L=$_v ;; POWER_SUPPLY_STATUS) _S=$_v ;; POWER_SUPPLY_CURRENT_NOW) _I=$_v ;;
-        POWER_SUPPLY_VOLTAGE_NOW) _V=$_v ;; POWER_SUPPLY_TEMP) _T=$_v ;;
-        POWER_SUPPLY_CHARGE_COUNTER) _C=$_v ;; POWER_SUPPLY_CHARGE_DONE) _D=$_v ;;
-      esac; done < $_PSB/uevent
-      [ -z "$_CHGN" ] || { read -r _G < $_CHGN; } 2>/dev/null || :
-      [ -z "$_INN" ] || { read -r _N < $_INN; } 2>/dev/null || :
-      echo "$(date +%H:%M:%S 2>/dev/null) L=$_L S=$_S I=$_I V=$_V T=$_T C=$_C D=$_D sup=${_SUPN:+$(cat $_SUPN 2>/dev/null)} chg=$_G in=$_N"
+  # `read` is 3s. Read battery and charger separately: their charge_done properties differ.
+  . "$E/power-sample.sh"
+  echo 'Raw per-supply controls and observations; sequential reads, raw kernel units. Limits do not prove input flow or identify their writer.' > "$STAGE/charging/control-sample.txt"
+  echo "LIVE SAMPLE START: ${SAMPLE_SECS} observations; reproduce the reported behaviour now."
+  { echo "${SAMPLE_SECS} observations, nominal 1s cadence; uptime is elapsed-time evidence. Raw power_supply units."
+    echo "battery=$_PSB; charger=first available charger/main/main-charger; bat_done and chg_done are separate properties."
+    i=0; while [ "$i" -lt "$SAMPLE_SECS" ]; do
+      printf '%s\n' "$(power_sample /sys/class/power_supply "$_PSB")"
+      power_controls_sample /sys/class/power_supply "$i" >> "$STAGE/charging/control-sample.txt"
       i=$((i+1)); sleep 1
     done; } > "$STAGE/charging/sample-${SAMPLE_SECS}s.txt"
-  man "OK     ${SAMPLE_SECS}s live sample (incl. temperature) -> charging/sample-${SAMPLE_SECS}s.txt"
+  echo "LIVE SAMPLE END: collecting final logs and packing the archive."
+  man "OK     ${SAMPLE_SECS} live observations -> charging/sample-${SAMPLE_SECS}s.txt"
+  man "OK     per-supply cable/type/current controls, aligned by uptime -> charging/control-sample.txt"
+  # The initial snapshots precede the live window; capture the decisions that happened inside it.
+  cpf acc-logs/write-ledger-after-sample.txt "ACC writes after live sample" "$T/.write-ledger"
+  cpf acc-logs/thermal-decisions-after-sample.log "thermal predicate transitions after live sample" "$DD/logs/thermal-decisions.log"
+  cpf acc-logs/flight-after-sample.log "ACC decisions after live sample" "$DD/logs/flight.log"
+  cpf state-after-sample.json "daemon state after live sample" "$T/state.json"
+  grab config-after-sample.txt "saved config after live sample (no comments)" sh -c "grep -Ev '^\$|^#' '$DD/config.txt' 2>/dev/null"
+  _acd=$(ls -t $T/accd-*.log 2>/dev/null | head -1)
+  [ -z "$_acd" ] || tailcpf acc-logs/accd-trace-after-sample.txt "accd trace after live sample" "$_acd" 1500
+  man "TIME   post-sample ACC snapshots captured_epoch=$(date +%s); files are sequential snapshots, not atomic"
+  grabf android/dmesg-after-sample.txt "dmesg after live sample" "$DMPAT" sh -c 'dmesg 2>/dev/null | tail -n 12000'
+
 fi
 
 # ===== redaction (privacy: mask serial/MAC/email/telephony-id; keep every line) =====

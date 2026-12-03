@@ -143,13 +143,17 @@ msc_fcc_vote() {
 
 apply_on_plug() {
 
+  local _writeOrigin=apply_on_plug
   local entry=
   local file=
   local value=
   local default=
   local arg=${1:-value}
-  local _rk= _rv= _rc= _lv= _tv= _fvForce=false _rq= _rqc= _rqn= _rqfcc=false _wk= _wo= _wn= _wt= _vb=
+  local _rk= _rv= _rc= _lv= _tv= _fvForce=false _rq= _rqc= _rqn= _rqfcc=false _wk= _wo= _ow= _wn= _wt= _vb= _rqkey= _rqobserved=false
 
+  # Keep prior fallback restrictions: old records lack direction proof, but they
+  # may still describe a genuinely nonbinding control. New decisions require
+  # physical charging evidence; diagnostics retain the old record for review.
   if [ "$arg" = value ] && [ -z "${exitCode_-}" ] && [ -f "$TMPDIR/.mcc-custom" ]; then
     case " ${chargingSwitch[*]-} " in
       *restrict_c*) ;;
@@ -167,25 +171,68 @@ apply_on_plug() {
            if $_rqfcc; then
              if [ -f $dataDir/.restrict-nobind ]; then
                _rqfcc=false
-             elif ${isAccd:-false} && [ "$(read_status 2>/dev/null)" = Charging ]; then
+             elif ${isAccd:-false} && ! ${chDisabledByAcc:-false} \
+               && [ "$(_se_pack_flow 2>/dev/null)" = charging ]; then
                _se_ma "$(current_now 2>/dev/null)"
                if [ "${_sema:-null}" != null ] && [ "${_sema#-}" -gt $(( _rqc / 1000 * 5 / 4 + 100 )) ] 2>/dev/null; then
+                 _rqobserved=true
                  _wn=0; { read -r _wn < $TMPDIR/.rq-over; } 2>/dev/null || :
-                 _wn=$(( ${_wn:-0} + 1 )); echo $_wn > $TMPDIR/.rq-over 2>/dev/null || :
+                 _rqkey=; { read -r _rqkey < "$TMPDIR/.rq-over-key"; } 2>/dev/null || :
+                 [ "$_rqkey" = "$_rqn::$_rqc" ] || _wn=0
+                 case ${_wn:-0} in ''|*[!0-9]*) _wn=0;; esac
+                 _wn=$(( ${_wn:-0} + 1 ))
+                 echo "$_rqn::$_rqc" > "$TMPDIR/.rq-over-key" 2>/dev/null || :
+                 echo $_wn > $TMPDIR/.rq-over 2>/dev/null || :
                  if [ $_wn -ge 3 ]; then
-                   echo "battery ${_sema#-} mA with restrict_cur at $_rqc" > $dataDir/.restrict-nobind 2>/dev/null || :
+                   echo "v2 battery ${_sema#-} mA with restrict_cur at $_rqc; physical_flow=charging ts=$(date +%s)" > $dataDir/.restrict-nobind 2>/dev/null || :
                    command -v _wlog >/dev/null 2>&1 && _wlog "restrict_cur does not hold the battery current on this phone (${_sema#-} mA at a ${_rqc} uA limit); capping through the input nodes instead" || :
                    _rqfcc=false
                  fi
                else
                  rm -f $TMPDIR/.rq-over 2>/dev/null || :
                fi
+             else
+               rm -f "$TMPDIR/.rq-over" "$TMPDIR/.rq-over-key" 2>/dev/null || :
              fi
            fi
            break
          done;;
     esac
   fi
+  $_rqobserved || { rm -f "$TMPDIR/.rq-over" "$TMPDIR/.rq-over-key" 2>/dev/null || :; }
+
+  local _mfcc=false _mfn= _mfc= _mfv= _mfover=false
+  if [ "$arg" = value ] && [ -z "${exitCode_-}" ] && [ -f "$TMPDIR/.mcc-custom" ] && [ ! -f $dataDir/.mtkfcc-nobind ]; then
+    for entry in ${maxChargingCurrent[@]-}; do
+      case $entry in mtk-master-charger/constant_charge_current_max::*|*/mtk-master-charger/constant_charge_current_max::*) ;; *) continue;; esac
+      set -- ${entry//::/ }
+      _mfn=$1; _mfc=${2-}
+      case "$_mfn" in /*) ;; *) _mfn=${PS:-/sys/class/power_supply}/$_mfn;; esac
+      [ -f "$_mfn" ] || break
+      _mfv=; { read -r _mfv < "$_mfn"; } 2>/dev/null || :
+      [ ".$_mfv" = ".$_mfc" ] || { write $_mfc $_mfn 0 || :; _mfv=; { read -r _mfv < "$_mfn"; } 2>/dev/null || :; }
+      [ ".$_mfv" = ".$_mfc" ] || break
+      _mfcc=true
+      if ${isAccd:-false} && ! ${chDisabledByAcc:-false} && [ "$(_se_pack_flow 2>/dev/null)" = charging ]; then
+        _se_ma "$(current_now 2>/dev/null)"
+        if [ "${_sema:-null}" != null ] && [ "${_sema#-}" -gt $(( _mfc / 1000 * 5 / 4 + 100 )) ] 2>/dev/null; then
+          _mfover=true
+          _wn=0; _rqkey=; { read -r _wn < $TMPDIR/.mf-over; read -r _rqkey < $TMPDIR/.mf-over-key; } 2>/dev/null || :
+          [ "$_rqkey" = "$_mfc" ] || _wn=0
+          case ${_wn:-0} in ''|*[!0-9]*) _wn=0;; esac
+          _wn=$(( _wn + 1 ))
+          echo $_wn > $TMPDIR/.mf-over 2>/dev/null || :; echo "$_mfc" > $TMPDIR/.mf-over-key 2>/dev/null || :
+          if [ $_wn -ge 3 ]; then
+            echo "battery ${_sema#-} mA with constant_charge_current_max at $_mfc ts=$(date +%s)" > $dataDir/.mtkfcc-nobind 2>/dev/null || :
+            command -v _wlog >/dev/null 2>&1 && _wlog "mtk-master-charger/constant_charge_current_max does not hold the battery current on this phone (${_sema#-} mA at a $_mfc uA limit); capping through the input nodes instead" || :
+            _mfcc=false
+          fi
+        fi
+      fi
+      break
+    done
+  fi
+  $_mfover || rm -f "$TMPDIR/.mf-over" "$TMPDIR/.mf-over-key" 2>/dev/null || :
 
   for entry in ${applyOnPlug[@]-} ${maxChargingVoltage[@]-} \
     ${maxChargingCurrent[@]:-$([ .$arg != .default ] || cat $TMPDIR/ch-curr-ctrl-files 2>/dev/null || :)}
@@ -232,6 +279,11 @@ apply_on_plug() {
     [ -f "$file" ] || continue
     if $_rqfcc && [ "$arg" = value ]; then
       case "$file" in */qcom-battery/restrict_cur|*/current_max|*/input_current*) continue;; esac
+    fi
+    if $_mfcc && [ "$arg" = value ]; then
+      case " ${maxChargingCurrent[*]-} " in
+        *" $entry "*) case "$file" in */current_max|*/input_current*) continue;; esac;;
+      esac
     fi
     case "$file" in */pmic-votable/FV/force_*) _fvForce=true;; *) _fvForce=false;; esac
     value=${2-}
@@ -348,7 +400,7 @@ apply_on_plug() {
                     elif [ "$_wo" = "$value" ]; then
                       _wn=$(( _wn + 1 )); echo $_wn > "$_wk.n" 2>/dev/null || :
                       [ $_wn -ne 5 ] || ! ${isAccd:-false} || ! command -v warn_once_per >/dev/null 2>&1 \
-                        || warn_once_per mcwr-${file##*/} 21600 "ACC: the phone puts ${file##*/} back to $_lv every time ACC sets $value, so ACC stops rewriting it. That limit cannot be held through this node on this phone." || :
+                        || warn_once_per mccreject-${file##*/} 21600 "ACC: the phone puts ${file##*/} back to $_lv every time ACC sets $value, so ACC now retries it only occasionally. That limit cannot be held through this node on this phone." || :
                       [ $_wn -lt 5 ] || [ $(( _wn % 8 )) -eq 0 ] || continue
                     fi;;
                esac
@@ -367,6 +419,14 @@ apply_on_plug() {
     # leaving a node capped is the failure this path exists to prevent, so it fails toward writing.
     if [ "$arg" = default ] && ! $_fvForce; then
       case "$file" in
+        */usb/current_max|*/tcpm-source-psy-*/current_max|*/pc_port/current_max|*/dc/current_max)
+          _lv=; { read -r _lv < "$file"; } 2>/dev/null || :
+          case "${_lv:-0}" in
+            0|*[!0-9]*) ;;
+            *) [ "${_BLRELEASE:-0}" = 1 ] || [ -f "$TMPDIR/.mccw-${file//\//_}" ] || continue;;
+          esac
+          default=5000000
+          ;;
         */current_max|*/input_current|*/input_current_max|*/input_current_limit|*/input_current_settled|*/restrict_cur)
           # restrict_cur belongs here too, and it was missed because the pattern above is written
           # around node NAMES under power_supply and this one lives in /sys/class/qcom-battery.
@@ -494,6 +554,9 @@ apply_on_plug() {
     if $_rqfcc; then
       case "$file" in */qcom-battery/restrict_cur|*/current_max|*/input_current*) [ ! -f "$_rk" ] || rm -f "$_rk"; continue;; esac
     fi
+    if $_mfcc; then
+      case "$file" in */current_max|*/input_current*) [ ! -f "$_rk" ] || rm -f "$_rk"; continue;; esac
+    fi
     if [ -f $dataDir/.restrict-nobind ]; then
       case "$file" in */usb/current_max|*/tcpm-source-psy-*/current_max|*/pc_port/current_max|*/dc/current_max) [ ! -f "$_rk" ] || rm -f "$_rk"; continue;; esac
     fi
@@ -615,6 +678,7 @@ at_or_above_pause() {
 # of the fan-out. What is left cut is RECORDED, so release_unowned_probes can put it back if the
 # sweep adopts nothing.
 hand_back_or_hold() {
+  if ${_idlePass:-false}; then flip_sw on 2>/dev/null || :; return 0; fi
   case "${chargingSwitch[0]-}" in
     *voltage*) flip_sw on 2>/dev/null || : ;;
     *)
@@ -673,6 +737,7 @@ cycle_switches() {
   local off=
   local strict=${3:-false}
   local _cc= _cbase= _thr= _mag= _bs= _cs= _rej= _chg_n= _chg_last= _this= _s=
+  local _flipok=false
 
   # The scanning pid, not an empty file: a scan killed with SIGKILL skips its restore trap and
   # leaves this behind, and a bare marker cannot be told apart from a scan still in progress.
@@ -732,6 +797,12 @@ cycle_switches() {
       break
     fi
 
+    if ${_idlePass:-false}; then
+      case "${chargingSwitch[*]}" in
+        *current_max*|*constant_charge_current*|*input_current*|*voltage*|*pcap*|*charge_control_limit*|*stop_level*|*charger_limit*) continue;;
+      esac
+    fi
+
     # Kernel thermal levels can read back briefly while firmware races the write.
     if kernel_owned_level_switch; then
       ${isAccd:-false} && command -v _wlog >/dev/null 2>&1 \
@@ -777,14 +848,15 @@ cycle_switches() {
             && _wlog "journal unwritable; skipped probing ${chargingSwitch[0]:-?} (fail-safe)" || :
           continue
         fi
-        flip_sw $1 || :
+        _flipok=false
+        flip_sw $1 && _flipok=true || :
         journal_disarm
       fi
 
       if [ "$1" = on ]; then
         not_charging || break
       else
-        if not_charging ${2-}; then
+        if $_flipok && not_charging ${2-}; then
           # Stability gate: re-confirm the off state PERSISTS before adopting this
           # switch. A level/throttle node (e.g. *charge_stop_level*, siop_level)
           # can read "stopped" for an instant and then be re-armed by the charger
@@ -970,7 +1042,18 @@ cycle_switches_off() {
   # locked this guard is false, so it stops on its own (no sentinel needed). This replaces
   # the idle-preference + once-per-session gating that left discharge-only devices unlocked.
   if [ -z "${chargingSwitch[0]-}" ]; then
-    cycle_switches off "" true
+    if [ "${prioritizeBattIdleMode-}" = true ] && [ ! -f $TMPDIR/.idle-pass-done ] \
+      && [ "${currFile-}" != "$TMPDIR/.dummy-mcc" ] && [ -f $TMPDIR/ch-switches ] && ! in_charger_mode; then
+      touch $TMPDIR/.idle-pass-done 2>/dev/null || :
+      cp -f $TMPDIR/ch-switches $TMPDIR/ch-switches.idle 2>/dev/null || :
+      [ ! -s $dataDir/logs/working-switches.log ] || { awk 'NR==FNR{if(sub(/^\[i\] */,"")){gsub(/ *\{[^}]*\}/,"");sub(/ *$/,"");idle[$0]=1}next}($0 in idle){hit=hit $0 ORS;next}{rest=rest $0 ORS}END{printf "%s%s",hit,rest}' $dataDir/logs/working-switches.log $TMPDIR/ch-switches > $TMPDIR/ch-switches.i && [ -s $TMPDIR/ch-switches.i ] && mv -f $TMPDIR/ch-switches.i $TMPDIR/ch-switches; rm -f $TMPDIR/ch-switches.i; } 2>/dev/null || :
+      local _idlePass=true _STI=60
+      cycle_switches off Idle true
+      _idlePass=false _STI=
+      [ -n "${chargingSwitch[0]-}" ] || { [ ! -s $TMPDIR/ch-switches.idle ] || mv -f $TMPDIR/ch-switches.idle $TMPDIR/ch-switches 2>/dev/null || :; }
+      rm -f $TMPDIR/ch-switches.idle 2>/dev/null || :
+    fi
+    [ -n "${chargingSwitch[0]-}" ] || cycle_switches off "" true
   fi
   # Pass 2 (lenient fallback): if nothing latched cleanly (e.g. the device only
   # exposes a flicker-prone level switch), restore the original behavior so
@@ -1023,8 +1106,10 @@ in_charger_mode() {
 
 
 disable_charging() {
+  local _writeOrigin=disable_charging
 
   local autoMode=true
+  _resumePending=false
 
   # rc21: never cut while the phone is in offline charging mode -- the cut reads as an unplug
   # and powers the device off (see in_charger_mode above). Refusing here costs nothing: the
@@ -1048,15 +1133,17 @@ disable_charging() {
       if [ -f ${chargingSwitch[0]} ]; then
         if ! { flip_sw off && sw_holds; }; then
           $isAccd || print_switch_fails "${chargingSwitch[@]-}"
-          $levelSwitch || flip_sw on 2>/dev/null || :
           # rc8: RESPECT a manual lock. If the USER locked this switch (.user-locked, set by
           # write-config when a non-daemon `acc/acca -s` wrote it), NEVER auto-replace it -- the user
           # locks precisely to stop ACC ever using a different node. Just WARN (debounced) so they
           # can fix it; keep retrying THEIR switch each loop. An AUTO-locked switch (daemon-chosen)
           # still self-heals as before. (was: any failing locked switch was unset + auto-selected.)
           if [ -f $dataDir/.user-locked ]; then
-            warn_once_per lockhold 21600 "⚠️ ACC: your locked charging switch isn't holding your ${capacity[3]:-?}% limit. Pick another in AccA - ACC will not change a locked switch for you."
+            # A stale status or slow gauge is not permission to undo this requested
+            # cut. Keep the selected switch OFF while confirmation/retry continues.
+            warn_once_per lockhold 21600 "⚠️ ACC: the pause could not be confirmed with your locked charging switch. ACC will keep requesting the pause without changing your selection. If the battery keeps charging, collect a full diagnostic before choosing another switch."
           else
+            $levelSwitch || flip_sw on 2>/dev/null || :
             unset_switch
             cycle_switches_off
           fi
@@ -1100,9 +1187,12 @@ disable_charging() {
       # "does not work". A rollback here resets that progress every pass: modelled over a switch
       # needing three applied passes, keeping the cut confirms on pass 3 with 3 writes, while
       # re-arming never confirms at all and costs 20. t152 runs both.
+      # .pausefail lets accd's leak_backstop add a verified input cut for a thermal hold.
+      touch $TMPDIR/.pausefail 2>/dev/null || :
       return 7 # total failure
     fi
 
+    rm -f $TMPDIR/.pausefail 2>/dev/null || :
     (set +eux; eval '${runCmdOnPause-}') || :
     chDisabledByAcc=true
 
@@ -1214,6 +1304,15 @@ _ma() {
 }
 
 # The bus voltage in mV, empty when unreadable.
+_wl_only() {
+  local _u= _w= _d=
+  { read -r _u < usb/online; } 2>/dev/null || :
+  { read -r _w < wireless/online; } 2>/dev/null || :
+  { read -r _d < dc/online; } 2>/dev/null || :
+  { [ "$_w" = 1 ] || read -r _w < wls/online; } 2>/dev/null || :
+  [ "$_u" != 1 ] && { [ "$_w" = 1 ] || [ "$_d" = 1 ]; }
+}
+
 _vbus_mv() {
   local _v=
   _se_rd usb/voltage_now; _v=$_seraw
@@ -1324,6 +1423,7 @@ _hv_may_kick() {
   # justified against a supply proven dead. Fail closed.
   _in=$(_iin_ma) || return 1
   [ "$_in" -le "${hvDeadMa:-50}" ] 2>/dev/null || return 1
+  [ "$(_se_pack_flow)" = drain ] || return 1
   # rc24: CLAIM the kick here rather than trusting each caller to remember. The once-per-plug rule
   # was enforced by convention - rekick_usb set the marker, aim-high set the marker - and a third
   # caller added later would silently get an unlimited budget. Claiming it inside the gate makes the
@@ -1338,12 +1438,23 @@ _hv_may_kick() {
 # Raise the input current limit on the charger-owned supplies only. Never usb/, dc/, pc_port/ or
 # tcpm*: those are the negotiation side, and one write to usb/current_max was measured dropping a
 # port to 100mA. Through write(), so the blacklist and the write ledger apply.
+_cap_node() {
+  ${restrictCurr:-false} && return 0
+  case "${maxChargingCurrent[0]-}" in [0-9]*) case "${maxChargingCurrent[1]-}" in ""|-*) return 0;; esac;; esac
+  local _c=${1#/sys/class/power_supply/}
+  case " ${maxChargingCurrent[*]-} ${applyOnPlug[*]-} " in
+    *" $_c::"*|*"/$_c::"*) return 0;;
+  esac
+  return 1
+}
+
 _hv_lift() {
   local _n=
   for _n in main/current_max main-charger/current_max mainchg/current_max charger/current_max \
             gccd/current_max bbc/current_max main/input_current_limit main-charger/input_current_limit \
             main/input_current_settled main-charger/input_current_settled; do
     [ -f "$_n" ] || continue
+    _cap_node "$_n" && continue
     write 5000000 "$_n" 0 || :
   done
   return 0
@@ -1517,6 +1628,7 @@ rekick_usb() {
             _rkd=${_rkl##*::}
             case "${_rkd:-x}" in ''|x|*[!0-9]*) continue;; esac
             [ -w "$_rkn" ] || continue
+            _cap_node "$_rkn" && continue
             # rc24 LIFT: release HIGH and let the driver clamp - the rule apply_on_plug already
             # uses. The recorded default is a SNAPSHOT of whatever the node read when ACC first
             # identified it; taken on a computer port that is 500000, and replaying it on a wall
@@ -1533,8 +1645,24 @@ rekick_usb() {
 }
 
 
+_resume_check() {
+    # Retry observation only after an intentional resume; never excuse an unsolicited charge.
+    ${_resumePending:-false} || return 0
+    if not_charging && present; then
+      # Some input cuts leave stale current/status telemetry after their node is released. Direct
+      # readback plus online is stronger evidence that ACC no longer owns a cut than that telemetry.
+      switch_release_observed && chDisabledByAcc=false || :
+    else
+      chDisabledByAcc=false
+    fi
+    _resumePending=${chDisabledByAcc:-false}
+    return 0
+}
+
+
 enable_charging() {
 
+    local _writeOrigin=enable_charging
     # Release MMI's write-only disable flags, including ones latched by an older generic scan.
     local _mtk_node
     for _mtk_node in $(mtk_current_flags); do write 0 "$_mtk_node" || :; done
@@ -1662,16 +1790,9 @@ enable_charging() {
     # for 174 consecutive flight records, and ACC then believed it already owned a cut at the next
     # plug-in -- "Charging" with the level standing still until the daemon was restarted.
     #
-    # Keep this comment ABOVE the branch: t89 lifts a fixed window of lines around the else-branch
-    # assignment and executes it, so comment lines inside the branch push the `if` out of the window
-    # and the fixture stops testing anything.
-    if not_charging && present; then
-      # Some input cuts leave stale current/status telemetry after their node is released. Direct
-      # readback plus online is stronger evidence that ACC no longer owns a cut than that telemetry.
-      switch_release_observed && chDisabledByAcc=false || :
-    else
-      chDisabledByAcc=false
-    fi
+    # t89 executes the shared observation helper, including both successful and failed releases.
+    _resumePending=true
+    _resume_check
 
   set_temp_level
 
@@ -1741,10 +1862,12 @@ flip_sw() {
   local on=
   local off=
   local _wrote=0
+  local _group=false
   local _fsStart= _fsCur= _fsNew= _fsSaved=
 
   set -- ${chargingSwitch[@]-}
   [ -f ${1:-//} ] || return 2
+  [ $# -lt 6 ] || _group=true
   swValue=
 
   while [ -f ${1:-//} ]; do
@@ -1836,12 +1959,21 @@ flip_sw() {
     if command -v mtk_current_flag >/dev/null 2>&1 && mtk_current_flag "$1"; then
       on=0; off=1
     fi
+    # Empty/dynamic no-op values cannot prove a cut. Keep equal-valued setup writes
+    # inside ordered groups, but never count them as an effective OFF transition.
+    if [ "$flip" = off ] && { [ -z "$on" ] || [ -z "$off" ] || { ! $_group && [ "$on" = "$off" ]; }; }; then
+      command -v _wlog >/dev/null 2>&1 && _wlog "switch OFF rejected: unresolved or equal values for $1 (on=$on off=$off)" || :
+      shift 3
+      continue
+    fi
     [ $flip = on ] || cat $currFile > $curThen
     # rc7 (U1): write EVERY node of a multi-node group (best-effort) instead of aborting on the
     # first node that fails -- a group like the Pixel all-paths current cut needs ALL nodes set, and
     # actual success is judged by not_charging afterwards, not by one node's write. Report total
     # failure (return 1) only if NO node could be written at all.
-    write \$$flip $1 && _wrote=1 || :
+    if write \$$flip $1; then
+      { [ "$flip" = on ] || [ "$on" != "$off" ]; } && _wrote=1 || :
+    fi
     # Restore the paired start node AFTER the stop node is back up, which is the order the
     # firmware accepts (stop to 100 first, then start to 70).
     if [ $flip = on ] && [ -f $TMPDIR/.pcap-start ]; then
@@ -1942,7 +2074,7 @@ warn_once_per() {
   # wiped every non-breach tick -- which turned a flapping/leaky switch's "warn once" into a per-loop
   # spam. Now a problem warns at most once per <window> seconds no matter how often the loop sees it.
   # $1=key  $2=min-seconds-between  $3=message
-  local _wf=$dataDir/.warn-$1 _now _last
+  local _wf=$dataDir/.warn-$1 _now _last _line
   _now=$(date +%s 2>/dev/null) || _now=0
   _last=$(cat "$_wf" 2>/dev/null || echo 0); case "$_last" in ''|*[!0-9]*) _last=0;; esac
   if [ "$_now" = 0 ] || [ $(( _now - _last )) -ge "$2" ]; then
@@ -1952,7 +2084,14 @@ warn_once_per() {
     # Power users can opt the notifications back in with `acc -s warnings=on` (still rate-limited above).
     case ${warnings:-off} in
       on|true|1) notif "$3";;
-      *) echo "$(date '+%m-%d %H:%M') $3" >> $dataDir/warnings.log 2>/dev/null || :;;
+      *) _line="$(date '+%m-%d %H:%M') $3"
+         # Callers racing past the stamp above would log the same line twice.
+         [ "$(tail -n 1 $dataDir/warnings.log 2>/dev/null)" = "$_line" ] \
+           || echo "$_line" >> $dataDir/warnings.log 2>/dev/null || :
+         if [ "$(wc -l < $dataDir/warnings.log 2>/dev/null || echo 0)" -gt 500 ]; then
+           tail -n 400 $dataDir/warnings.log > $dataDir/warnings.log.t 2>/dev/null \
+             && mv -f $dataDir/warnings.log.t $dataDir/warnings.log 2>/dev/null || :
+         fi;;
     esac
   fi
 }
@@ -1978,7 +2117,12 @@ resetbs() {
   is_android || return 0
   set +e
   dumpsys batterystats --reset
-  rm -rf /data/system/battery*stats*
+  # No file deletion after the reset. The reset hands a snapshot write to system_server's
+  # batterystats-handler, which lists /data/system/battery-usage-stats when it finishes. The old
+  # `rm -rf /data/system/battery*stats*` matched that directory, and when it won the race the
+  # listing came back null and system_server died (duchamp, Android 14: NPE in
+  # BatteryUsageStatsStore.removeOldSnapshotsLocked 12s after an unplug, a soft reboot to the
+  # boot logo). The framework reset already clears the stats; the files were never ACC's to remove.
   # THE LEVEL SPOOF ONLY MAKES SENSE NEAR FULL, AND IT IS WHAT USERS SEE.
   #
   # `set level 100` exists to make the framework record a full-charge event so it zeroes its own
@@ -2136,7 +2280,7 @@ write() {
   fi
   # rc20-alpha: only reached when a REAL value change is about to be written (the idempotent
   # gate above returned for same-value pokes) -- exactly the writes worth ledgering.
-  _wlog "write $2 <- $one (was ${_cur:-?})"
+  _wlog "write $2 <- $one (was ${_cur:-?}) attempt origin=${_writeOrigin:-other} pid=$$ daemon=${isAccd:-false} held=${chDisabledByAcc:-unknown} thermal_latch=${mtReached:-unknown}"
 
   # rc15 REGRESSION FIX (vs VR-25): use `chmod a+w` as the writability gate, NOT `[ -w ]`.
   # As root `[ -w "$2" ]` is ALWAYS true (CAP_DAC_OVERRIDE bypasses the mode bits), so the rc14

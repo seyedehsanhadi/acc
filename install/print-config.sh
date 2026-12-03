@@ -29,6 +29,7 @@ off_mid=$offMid
 pause_capacity=${capacity[3]}
 prioritize_batt_idle_mode=$prioritizeBattIdleMode
 reboot_resume=$rebootResume
+warnings=${warnings:-off}
 
 reset_batt_stats_on_pause=${resetBattStats[0]}
 reset_batt_stats_on_plug=${resetBattStats[2]}

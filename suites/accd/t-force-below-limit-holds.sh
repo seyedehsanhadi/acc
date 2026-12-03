@@ -19,7 +19,7 @@ xf() {
 for fn in _ge_pause_cap _le_resume_cap _charge_once_unplugged; do
   eval "$(xf "$fn" "$execDir/accd.sh")"
 done
-for fn in online present; do eval "$(xf "$fn" "$execDir/batt-interface.sh")"; done
+for fn in online present_node present; do eval "$(xf "$fn" "$execDir/batt-interface.sh")"; done
 batt_cap(){ echo "$LEVEL"; }
 volt_now(){ echo "$MV"; }
 read_status(){ echo "$STATUS"; }

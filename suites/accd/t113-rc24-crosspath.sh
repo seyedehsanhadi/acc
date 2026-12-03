@@ -51,6 +51,36 @@ grep -q 'unset pause_capacity resume_capacity' "$execDir/accd.sh" \
 # ---- 3. acca -s must refuse what acc -s refuses -----------------------------
 cfg_check_kv 'pause_capacity=999' 2>/dev/null && no "999 accepted (write-config would clamp to 80)" \
                                               || ok "out-of-range pause refused, not clamped"
+cfg_check_kv 'pc=999' 2>/dev/null && no "short alias pc=999 accepted (write-config would clamp to 80)" \
+                                   || ok "out-of-range pc alias refused"
+cfg_check_kv 'mt=15' 2>/dev/null && no "mt=15 accepted" || ok "mt=15 refused"
+cfg_check_kv 'max_temp=61' 2>/dev/null && no "max_temp=61 accepted" || ok "max_temp=61 refused"
+cfg_check_kv 'st=abc' 2>/dev/null && no "st=abc accepted" || ok "st=abc refused"
+cfg_check_kv 'shutdown_temp=39' 2>/dev/null && no "shutdown_temp=39 accepted" || ok "shutdown_temp=39 refused"
+cfg_check_kv 'ct=abc' 2>/dev/null && no "ct=abc accepted" || ok "ct=abc refused"
+cfg_check_kv 'tl=150' 2>/dev/null && no "tl=150 accepted" || ok "tl=150 refused"
+cfg_check_kv 'tl=abc' 2>/dev/null && no "tl=abc accepted" || ok "tl=abc refused"
+cfg_check_kv 'fo=1' 2>/dev/null && no "fo=1 accepted" || ok "fo=1 refused"
+cfg_check_kv 'cm=yes' 2>/dev/null && no "cm=yes accepted" || ok "cm=yes refused"
+cfg_check_kv 'mt=50' 2>/dev/null && ok "mt=50 accepted" || no "mt=50 refused"
+cfg_check_kv 'st=55' 2>/dev/null && ok "st=55 accepted" || no "st=55 refused"
+cfg_check_kv 'st=' 2>/dev/null && ok "st= accepted" || no "st= refused"
+cfg_check_kv 'ct=45' 2>/dev/null && ok "ct=45 accepted" || no "ct=45 refused"
+cfg_check_kv 'tl=80' 2>/dev/null && ok "tl=80 accepted" || no "tl=80 refused"
+cfg_check_kv 'fo=true' 2>/dev/null && ok "fo=true accepted" || no "fo=true refused"
+cfg_check_kv 'cm=false' 2>/dev/null && ok "cm=false accepted" || no "cm=false refused"
+cfg_check_kv 'cc=abc' 2>/dev/null && no "cc=abc accepted" || ok "cc=abc refused"
+cfg_check_kv 'cch=abc' 2>/dev/null && no "cch=abc accepted" || ok "cch=abc refused"
+cfg_check_kv 'cdc=5x%' 2>/dev/null && no "cdc=5x% accepted" || ok "cdc=5x% refused"
+cfg_check_kv 'pbim=abc' 2>/dev/null && no "pbim=abc accepted" || ok "pbim=abc refused"
+cfg_check_kv 'ia=a)b' 2>/dev/null && no "ia=a)b accepted" || ok "ia=a)b refused"
+cfg_check_kv 'ia=x;y' 2>/dev/null && no "ia=x;y accepted" || ok "ia=x;y refused"
+cfg_check_kv 'lang=en;id' 2>/dev/null && no "lang=en;id accepted" || ok "lang=en;id refused"
+cfg_check_kv 'cc=101' 2>/dev/null && ok "cc=101 accepted" || no "cc=101 refused"
+cfg_check_kv 'cdc=50%' 2>/dev/null && ok "cdc=50% accepted" || no "cdc=50% refused"
+cfg_check_kv 'pbim=no' 2>/dev/null && ok "pbim=no accepted" || no "pbim=no refused"
+cfg_check_kv 'ia=maps,codm pokemon' 2>/dev/null && ok "ia=maps,codm pokemon accepted" || no "ia=maps,codm pokemon refused"
+cfg_check_kv 'lang=zh-rCN' 2>/dev/null && ok "lang=zh-rCN accepted" || no "lang=zh-rCN refused"
 cfg_check_kv 'pause_capacity=abc' 2>/dev/null && no "non-numeric pause accepted" \
                                               || ok "non-numeric pause refused"
 cfg_check_kv 'capacity=5 101 70 75' 2>/dev/null && no "array key accepted as a scalar" \
@@ -225,6 +255,20 @@ for _f in "$execDir/../../../install.sh" "$execDir/../../../customize.sh"       
   fi
 done
 [ "$_t113any" = 1 ] || sk "no installer script reachable from here"
+
+_sx=$(sed -n 's/.*idleApps\[\*\]} | sed \(.*\))" >\/dev\/null.*/\1/p' "$execDir/accd.sh" | head -1)
+eval "_iap=\$(echo 'maps, codm,' | sed $_sx)"
+case "$_iap" in maps\|codm) ok "idle_apps separators collapse to one alternation";; *) no "idle_apps pattern has empty alternatives: $_iap";; esac
+echo com.android.launcher3 | grep -qE "$_iap" && no "idle_apps pattern matches every app" || ok "idle_apps pattern does not match unrelated apps"
+grep -q 'rebootResume && present && _le_resume_cap' "$execDir/accd.sh" && ok "reboot_resume needs the charger plugged" || no "reboot_resume can reboot an unplugged phone"
+grep -q '^ *\[ -n "${cooldownRatio\[1\]-}" \] || break' "$execDir/accd.sh" && ok "cooldown cycle needs both charge and pause" || no "cooldown cycle starts with one field"
+[ "$(grep -c 'shutdownWarnings=false; sleep' "$execDir/accd.sh")" = 2 ] && ok "shutdown warning disarms only after it is shown" || no "shutdown warning disarmed before it is shown"
+grep -q '^warnings=\$warnings' "$execDir/write-config.sh" && ok "warnings setting is saved" || no "warnings setting is not saved"
+
+_ssf=$(sed -n '/^        for _a in "\$@"; do$/,/^        done$/p' "$execDir/acc.sh")
+( set -- --deep --unplug; eval "$_ssf" ) >/dev/null 2>&1 && ok "acc -ss f accepts --deep --unplug" || no "acc -ss f refuses a valid scan mode"
+( set -- --hlep; eval "$_ssf" ) >/dev/null 2>&1; [ $? = 2 ] && ok "acc -ss f refuses an unknown option instead of starting a scan" || no "acc -ss f starts a scan on a typo"
+( set -- --help; eval "$_ssf" ) 2>/dev/null | grep -q -- "--deep --unplug" && ok "acc -ss f --help lists the scan modes" || no "acc -ss f --help does not list the scan modes"
 
 rm -rf "$T"
 fin

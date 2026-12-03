@@ -68,7 +68,8 @@ $(typeset -p "$_wcK" 2>/dev/null || :)"
       esac
       case ,$_wcKeys, in
         *,s,*)
-          if { [ "${_cfgSwitchLoaded+x}" = x ] && [ "$_cfgSwitchLoaded" != "${chargingSwitch[*]}" ]; } \
+          if [ "${_cfgPendingSwitch+x}" = x ] \
+            || { [ "${_cfgSwitchLoaded+x}" = x ] && [ "$_cfgSwitchLoaded" != "${chargingSwitch[*]}" ]; } \
             || [ -f "$dataDir/.user-locked" ]; then s="${chargingSwitch[*]}"; fi
         ;;
       esac
@@ -109,6 +110,7 @@ ia="${idle_apps-${ia-${idleApps[@]}}}"
 # This used to assign to `l`, and `l` is referenced nowhere else in the file, so an existing
 # language= was silently dropped and every config write reset a non-English user back to en.
 lang=${lang-${l-${language}}}
+case ${warnings-} in on|true|1) warnings=on;; *) warnings=off;; esac
 mcc="${max_charging_current-${mcc-${maxChargingCurrent[@]}}}"
 mcv="${max_charging_voltage-${mcv-${maxChargingVoltage[@]}}}"
 
@@ -497,6 +499,7 @@ language=${lang:-en}
 offMid=${om:-true}
 prioritizeBattIdleMode=${pbim:-true}
 rebootResume=${rr:-false}
+warnings=$warnings
 resetBattStats=(${rbsp:-false} ${rbsu:-false} ${rbspl:-false})
 temperature=($ct $mt $rt ${st:-55})
 tempLevel=${tl:-0}

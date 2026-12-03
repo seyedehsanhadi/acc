@@ -22,7 +22,7 @@ for _ac in "${AMPS:-}" ./amps.sh /data/adb/vr25/acc/acc-compat.sh /data/adb/vr25
   [ -n "$_ac" ] && [ -f "$_ac" ] && { AMPS=$_ac; break; }
 done
 [ -f "${AMPS:-}" ] || { no "amps not found (set AMPS=)"; fin; }
-W=/data/local/tmp/t-quick-fallback; [ -d /data/local/tmp ] || W=${TMPDIR:-/tmp}/t-quick-fallback
+W=${W:-${TMPDIR:-/data/local/tmp}/t-quick-fallback}
 rm -rf "$W"; mkdir -p "$W"
 
 eval "$(sed -n '/^fstress_verdict(){/,/^fstress_thermal(){/{ /^fstress_thermal(){/!p; }' "$AMPS")"

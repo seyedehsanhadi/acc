@@ -32,6 +32,7 @@ eval "$(sed -n '/^test_switch()/,/^test_level()/{ /^test_level()/!p; }' "$AMPS")
 ACTIVE=1; DANGER_RE='^NEVER$'; SUPERDENY_RE=$DANGER_RE; BLINDV=1; TEACH_P=
 POLL=0; : > "$BK/dead"; printf '1\n' > "$W/node"
 over(){ return 1; }; ex(){ test -e "$1"; }; gate(){ :; }; stop_check(){ :; }
+kernel_owned_probe(){ return 1; }
 rd(){ cat "$1"; }; read1(){ echo 0; }; san(){ echo "$1"; }; snap_add(){ :; }
 wr(){ printf '%s\n' "$2" > "$1"; }; sleep(){ :; }; log(){ :; }
 chg_now(){ echo 1; }; med_cur(){ echo 0; }; vmv(){ echo 0; }
@@ -52,6 +53,11 @@ done
 # Trusted textual switches and relative ACC paths must actually reach the stress test.
 eval "$(sed -n '/^fstress_verdict()/,/^note_for()/{ /^note_for()/!p; }' "$AMPS")"
 PSY=$W/power; mkdir "$PSY"; BATT=$W; echo 50 > "$BATT/capacity"
+# Sensor fixtures for the shared transition sampler; no hardware is read.
+BLINDV=0; TEMPF=
+now(){ echo 0; }; read_st(){ echo Charging; }
+med_cur(){ [ "$(chg_now)" = 1 ] && echo -1000000 || echo 0; }
+is_charging(){ [ "$1" = -1000000 ] && echo 1 || echo 0; }
 CAP=50; ACC_DEFER=0; STRESS_FINALIST=1; STRESS_HITS=1; STRESS_CYCLES=1; STRESS_CYCLE_HOLD=0
 read1(){ sed -n '1p' "$1"; }; recover_online(){ :; }
 chg_now(){ [ "$(cat "$PSY/toggle")" = enabled ] && echo 1 || echo 0; }

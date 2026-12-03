@@ -53,7 +53,7 @@ rm -rf "$W" 2>/dev/null; mkdir -p "$W" 2>/dev/null
 # Drive the SHIPPED function, not a copy of it. A reimplementation would pass whatever the harness
 # author believed the code did, which is how the first version of the megatest "verified" a filter
 # by asserting against its own copy of that filter.
-eval "$(sed -n '/^present() {/,/^}/p' "$BI")" 2>/dev/null
+eval "$(sed -n '/^present_node() {/,/^}/p;/^present() {/,/^}/p' "$BI")" 2>/dev/null
 command -v present >/dev/null 2>&1 || { no "could not extract present() from $BI"; fin; }
 
 ONLINE_ANS=1

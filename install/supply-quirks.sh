@@ -40,11 +40,27 @@ charge_redetect_safe() {
   case $_v in ''|*[!0-9]*) return 1;; esac
   [ "$_v" -gt 100000 ] && _v=$((_v / 1000))
   [ "$_v" -gt 0 ] && [ "$_v" -lt 5500 ] || return 1
+  # Recovery needs positive evidence of a draining pack, not merely a zero
+  # input sensor. Use the caller's calibrated reader, never a raw sign guess.
+  if command -v _se_pack_flow >/dev/null 2>&1; then
+    [ "$(_se_pack_flow)" = drain ] || return 1
+  elif command -v classify_state >/dev/null 2>&1 && command -v med_cur >/dev/null 2>&1; then
+    [ "${BLINDV:-0}" = 0 ] || return 1
+    [ "$(classify_state 1 1 "$(med_cur)" "${POLARITY:-unknown}" 30000)" = DRAIN ] || return 1
+    case "$(read_st)" in Discharging|"Not charging") :;; *) return 1;; esac
+  else return 1; fi
   for _f in input_current_now current_now; do
     _i=$(cat "$_p/usb/$_f" 2>/dev/null); _i=${_i#-}
     case $_i in ''|*[!0-9]*) continue;; esac
-    # power_supply current is in uA. Refuse ambiguous/missing sensors.
-    [ "$_i" -le 50000 ] && return 0
+    # Zero is scale-independent. Nonzero readings require calibrated units.
+    if [ "$_i" != 0 ]; then
+      if command -v rd_ma >/dev/null 2>&1; then _i=$(rd_ma "$_p/usb/$_f") || continue
+      elif command -v _se_input_ma >/dev/null 2>&1; then
+        _se_input_ma "$_i" "usb/$_f"; _i=$_sema
+        [ "$_i" != null ] || continue
+      else continue; fi
+    fi
+    [ "${_i#-}" -le 50 ] && return 0
     return 1
   done
   return 1

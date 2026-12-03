@@ -102,7 +102,7 @@ Usage
 
   accd,   Print acc/daemon status (running or not)
 
-  acc [pause_capacity/millivolts [resume_capacity/millivolts, default: pause_capacity/millivolts - 5%/50mV]]
+  acc [pause_capacity/millivolts [resume_capacity/millivolts, default: pause_capacity/millivolts - 5%/150mV]]
     e.g.,
       acc 75 70
       acc 80 (resume_capacity defaults to 80% - 5)
@@ -143,21 +143,20 @@ Options
            acc --early-cap on
            acc --early-cap off
 
-  --vfloat [on|off|reset]
-     Voltage float: when a native hold measurably drains the battery while plugged in, hold it
-     at its resting voltage instead, so the charger powers the phone. On by default; it only
-     engages on phones where the normal hold drains. "reset" allows it again on a phone where
-     it was given up. Details in logs/vfloat.log.
-     e.g., acc --vfloat          (prints on/off, whether it is active now, and why it is off)
-           acc --vfloat off
-           acc --vfloat reset
-
   --fcguard [on|off]
      Fast-charge guard: while VOOC/SuperVOOC/HyperCharge-style fast charging is active, ACC does
      not pause/resume charging for cooldown, because that drops the fast charge until you replug.
      On by default. Turn it off to always run the cooldown cycle.
      e.g., acc --fcguard         (prints on or off)
            acc --fcguard off
+
+  --cdthr-preset [on|off|reset]
+     Fast-charge throttle headroom. When fast charge ends early on a worn battery, ACC learns the
+     cell voltage where it ended and the battery's resistance, and never eases its cooldown throttle
+     into a step predicted to cross that voltage. "on" (opt-in) also sets the strongest step that
+     fits before each plug. "reset" forgets what was learned.
+     e.g., acc --cdthr-preset    (prints on or off and what was learned)
+           acc --cdthr-preset on
 
   -sb|--blacklist [rm <node> | add <node> | clear]   Nodes that crashed this phone during a switch scan, and are never written again
     e.g.,
@@ -244,6 +243,7 @@ Options
 
   -le   Same as -l -e
 
+
   --diag|--diagnostics [--full|--core] [--sample]   Collect ONE diagnostic bundle to send us, scoped to
     charging / reboot / root: identity, config, live charge state (acc -i, PMIC votables, battery nodes),
     ACC's own logs, PLUS Android's logcat / pstore / crash / ANR / reboot records + a manifest. Passive,
@@ -256,16 +256,16 @@ Options
     zero-background: it does NOT change the daemon, it only makes the next --diag include a live sample.
     Auto-expires (default 24h). e.g., acc --diag-verbose on 6
 
-  -n|--notif [["STRING" (default: ":)")] [USER ID (default: 2000 (shell))]]   Post Android notification; may not work on all systems
+  -n|--notif ["STRING" (default: ":)")]   Post Android notification; may not work on all systems
     e.g., acc -n "Hello, World!"
 
-  -p|--parse [<base file> <file to parse>] | <file to parse>]   Helps find potential charging switches quickly, for any device
+  -p|--parse [<base file> <file to parse> | <file to parse>]   Helps find potential charging switches quickly, for any device
     e.g.,
       acc -p   Parse $dataDir/logs/power_supply-\*.log and print potential charging switches not present in $TMPDIR/ch-switches
       acc -p /sdcard/power_supply-harpia.log   Parse the given file and print potential charging switches that are not already in $TMPDIR/ch-switches
       acc -p /sdcard/charging-switches.txt /sdcard/power_supply-harpia.log   Parse /sdcard/power_supply-harpia.log and print potential charging switches absent from /sdcard/charging-switches.txt
 
-  -r|--readme [g for GUI]]   Open the manual
+  -r|--readme [g for GUI]   Open the manual
 
   -R|--resetbs   Reset battery stats
     e.g., acc -R
@@ -337,8 +337,12 @@ Options
 
   -ss::   Same as above
 
-  -ss f   Run Find my switch (AMPS) and pick the switch it verifies
-    e.g., acc -ss f
+  -ss f [--quick | --deep | --deep --unplug] [--unknown]   Run Find my switch (AMPS) and pick the switch it verifies
+    --quick: Quick scan, about 2 to 5 min (the default)
+    --deep: Deep scan, tests every switch, about 5 to 15 min
+    --deep --unplug: Highest accuracy, asks you to unplug, about 10 to 20 min
+    --unknown: also search control files no list knows about (slowest)
+    e.g., acc -ss f --deep
 
   -ss <n>   Set the switch by its number in the "acc -ss::" list
     e.g., acc -ss 2
@@ -377,17 +381,9 @@ Options
       acc -T
       acc -T 'cap,enable'
 
-  -u|--upgrade [-c|--changelog] [-f|--force] [-n|--non-interactive]   Online upgrade/downgrade
-    e.g.,
-      acc -u dev (upgrade to the latest dev version)
-      acc -u (latest version from the current branch)
-      acc -u master^1 -f (previous stable release)
-      acc -u -f dev^2 (two dev versions below the latest dev)
-      acc -u v2020.4.8-beta --force (force upgrade/downgrade to v2020.4.8-beta)
-      acc -u -c -n (if update is available, prints version code (integer) and changelog)
-      acc -u -c (same as above, but with install prompt)
+  -u|--upgrade   Print how to update: the root manager's module Update button, or acc -F with the release zip
 
-  -U|--uninstall [a]   Completely remove acc and AccA; with "a" flag, do not ask for confirmation
+  -U|--uninstall [a]   Completely remove acc and its files (the AccA app is not removed); with "a" flag, do not ask for confirmation
     e.g.,
       acc -U
       acc -U a (no prompt, for a script or a phone with no console)
@@ -409,9 +405,9 @@ Exit Codes
   1. False or general failure
   2. Incorrect command syntax
   3. Missing busybox binary
-  4. Not running as root
-  5. Update available ("--upgrade")
-  6. No update available ("--upgrade")
+  4. Not running as root (installers only)
+  5. Update available (installers only)
+  6. No update available (installers only)
   7. Failed to disable charging
   8. Daemon already running ("--daemon start")
   9. Daemon not running ("--daemon" and "--daemon stop")
@@ -421,7 +417,7 @@ Exit Codes
   13. Failed to lock $TMPDIR/acc.lock
   14. ACC won't initialize, because a "disable" flag is set
   15. Idle mode is supported (--test)
-  16. Failed to enable charging (--test)
+  16. Not used anymore
 
   Logs are exported automatically ("--log --export") on exit codes 7 and 10.
 
@@ -558,6 +554,12 @@ print_available() {
 
 print_install_prompt() {
   printf "- Download and install? ([enter]: yes, CTRL-C: no) "
+}
+
+print_upgrade_retired() {
+  echo "acc --upgrade no longer downloads or runs code from the internet."
+  echo "Update ACC with your root manager (Modules, ACC, Update), or download the release zip and run: acc -F <zip>"
+  echo "Releases: https://github.com/seyedehsanhadi/acc/releases"
 }
 
 print_no_update() {
