@@ -8,6 +8,57 @@ Community fork of VR-25's ACC, maintained by seyedehsanhadi.
 
 Changes since the fork baseline (v2025.5.18-stable.6.5):
 
+**v2025.5.18-6.5.1-rc26 (202505458)**
+
+Folds the rc26 test builds (test1 to test83) into one release. Most fixes came from field reports on Redmi Note 10 Pro, Xperia XZ1 Compact, Pixel 4 XL, Pixel 4a 5G, Realme RMX3370, POCO F4, moto g86 5G, OnePlus phones and Mi A3. Bundles AMPS v7.3.16 (also bundled in AccA 2.0.1-rc25).
+
+Fixed
+- Magisk phones with a leftover KernelSU or APatch folder are no longer taken for KernelSU, so the `acc` command reaches PATH after a reboot.
+- ACC prefers a true idle (bypass) switch. The idle-first search runs once per plug, waits up to 60 s per switch, tags a switch idle only when a second reading 5 s later agrees, and tries switches already known to idle first. A switch you locked is never touched.
+- Lowering the charge limit below the current battery level no longer triggers a false "switch leaked" warning. The backup cut fires only when the battery rises after ACC stopped charging, or when the pause could not be confirmed.
+- When the selected switch cannot stop charging at a temperature or capacity limit, ACC holds a reversible backup input cut. Each candidate is confirmed within 10 s before it is kept, and the cut is released at the limit or when the battery has cooled. A "charging did not stop" warning needs a 2% climb from where the pause began.
+- Current limits only ever lower a node. ACC checks that `restrict_cur` really binds; when it does not, it carries a battery-current cap on the input-limit nodes, scaled by the bus voltage with a 100 mA floor, and leaves USB-PD negotiation nodes alone. A node the phone keeps putting back is no longer rewritten in a loop.
+- MediaTek: the charger cap node keeps its -1 default, and a cap is not copied to the input nodes when the MediaTek node already holds it.
+- Releasing limits touches only the `current_max` nodes ACC itself wrote.
+- A daemon restart keeps the current caps in place for the new daemon, a stop lifts only nodes still holding ACC's own value, and the boot run keeps a daemon AccA already started.
+- The daemon no longer dies at start on phones whose battery supply is named "Battery".
+- Low-battery shutdown works on phones that report "Not charging" when unplugged. Unplugged phones near `shutdown_capacity` are checked every 60 s, and the low-battery warning is sent once.
+- `acc -f` below the charge limit holds that level until a physical unplug.
+- Pixel firmware limits no longer drain after plugging in at the limit. The native stop margin is raised by one and dropped if charging restarts.
+- Wireless-only charging no longer gets wired fast-charge handling.
+- A charger counts as connected only when it is online or has bus voltage. A USB-C port counts only with a partner in sink mode, so OTG is excluded.
+- A dead-charger kick needs a measured battery drain, so phones that read 0 mA USB input while charging (OnePlus) are no longer kicked.
+- The daemon start waits for its lock and never reports a failed start as success. `acc -D stop` lasts until reboot.
+- A charging-switch change made while a backup cut is held waits until the cut is released. `reboot_resume` needs a plugged charger.
+- The installer works on root setups whose busybox `mkdir` is broken, and on old busybox builds without `timeout`.
+- Resetting battery stats no longer deletes anything.
+
+Cooldown and fast charge
+- New `acc --fcguard [on|off]` and opt-in `acc --cdthr-preset [on|off|reset|status]` for OPPO, OnePlus and Realme phones. Cooldown during fast charge lowers the vendor `cool_down` level instead of pausing, follows the phone's own throttle, never eases to a level that ended fast charge before, steps off with 15 s settling, and refuses a step within 20 mV of the learned fast-charge voltage ceiling. It puts back the level it replaced.
+- The fast-charge drop watch runs only on phones with that throttle, so plain USB-PD chargers are not blamed.
+- Cooldown timing uses the uptime clock, setting changes are picked up during cooldown, and capacity and temperature checks keep running inside it. Android's battery override is released on unplug.
+- Each temperature decision is recorded in `thermal-decisions.log`.
+
+Settings and commands
+- `ui_refresh` defaults to 0 (state is published only on change); configs still at 60 are migrated.
+- `capacity_mask` also gives Android the real charging status.
+- New `warnings` setting: off (default) writes ACC's warnings to `warnings.log`, kept to its newest 400 lines; on shows them as notifications.
+- `acc -s` refuses invalid values for every setting, short forms included. `acc -d` and `acc -e` read a bare number as percent and reject anything else.
+- `acc -sr <setting>` resets only that setting. `acc --restore` without a backup says so and exits 1. `acc -u` no longer downloads anything and prints how to update. `acc -U` says that AccA is not removed. `acc -n` no longer takes a user ID.
+- `idle_apps` accepts extra spaces and commas.
+- The `--hold-auto`, `--vfloat` and `--hold-test` experiments are removed; the commands print that they are gone.
+
+Find my charging switch (AMPS 7.3.3 to 7.3.16)
+- `acc -ss f` takes `--quick`, `--deep`, `--unplug` and `--unknown`.
+- Every saved control is checked after restore, and a switch is not reported as verified if restoring failed. AMPS refuses to write a node whose original value was not saved, and keeps a value the firmware moved itself.
+- A phone restart during a read no longer blocks a working switch (moto g86 5G). `acc -sb rm` and `acc -sb clear` also forget ACC's one-time release marker.
+- The finalist test was reworked: hot, deadline or unreadable runs end inconclusive instead of discarding a good switch. Input current needs two positive readings, and dormant inputs are probed again.
+- A switch that drops the charger link is marked, and AMPS waits 60 s for re-plug after a wireless drop. ACC's own working-switches log can confirm a result.
+
+Diagnostics (`acc --diag`)
+- Each record is judged against the limits in force when it was written. A reading the next loop pauses, or one above a limit you just lowered, is not counted as a breach.
+- A rising charge counter after a cut is reported as a failure. The bundle reports the phone's own charger cut-offs, why fast charge ended, framework versus hardware battery state, temperature decisions and DJS schedules.
+
 **v2025.5.18-6.5.1-rc25 (202505373)**
 
 Folds the rc25 test builds into one release. Most fixes came from field reports on Poco F4, Moto G64 5G, Redmi Note 10 Pro, Fairphone 5 and two OnePlus models. Bundles AMPS v7.3.3 (also bundled in AccA 2.0.1-rc24).
