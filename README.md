@@ -5,7 +5,7 @@ Read the Disclaimer at the end (section 12) first.
 
 ACC stops your phone from charging past a level you pick, such as 75%. It starts charging again at a lower level, such as 70%. Batteries last longer when they are not kept full.
 
-ACC is a module for rooted phones. It runs on Magisk, KernelSU and APatch, and on other root tools with extra steps (section 11). The "Words used in this guide" list explains unfamiliar words.
+ACC is a module for rooted phones. It runs on Magisk, KernelSU and APatch, and on other root tools such as SuperSU, with extra steps (section 11). The "Words used in this guide" list explains unfamiliar words.
 
 This fork is maintained by [Seyed Ehsan Hadi](https://github.com/seyedehsanhadi). The defaults already work, so you can install it and change nothing.
 
@@ -57,6 +57,7 @@ These are the plain meanings of the technical words in this guide.
 - log: a text file where ACC writes what it did.
 - flash (a zip): install it through your root manager.
 - AMPS: Adaptive Multi-device Probe & Selector, the tool that tests the charging switches on your phone.
+- AccA: the free companion app that gives ACC buttons instead of commands.
 
 ## 1. What ACC does
 
@@ -114,16 +115,19 @@ Run them in a root shell. After `-d` and `-e` you can add a battery percent such
 | `acc` | Opens the setup wizard. |
 | `acc 80 75` | Stops charging at 80% and starts again at 75%. |
 | `acc -i` | Shows battery info. Add a word to filter, for example `acc -i volt`. |
+| `acc -d` | Stops charging with no end. The daemon stays stopped until you run `acc -e` (or `accd`). |
 | `acc -d 70%`, `acc -d 1h` | Pauses charging until the battery falls to 70%, or for 1 hour. |
 | `acc -e 75%`, `acc -e 30m` | Charges until the battery reaches 75%, or for 30 minutes. A plain number such as `acc -e 75` means percent. Millivolts work too, for example `acc -e 4100mv`. With a level or a time, `acc -d` and `acc -e` wait until it is reached and then leave the ACC daemon stopped: run `accd` afterwards. A plain `acc -e` restarts the daemon itself. |
 | `acc -f 95` | Charges once to 95%, ignoring your limits. Without a number, charges to 100%. |
 | `acc -f 0` | Cancels a one-time charge and returns to your limits. |
+| `accd` | Starts or restarts the daemon (same as `acc -D start`). |
+| `accd.` | Stops the daemon (same as `acc -D stop`). |
 | `acc -D` | Shows the daemon status. `acc -D start`, `acc -D restart` and `acc -D stop` control it. |
 | `acc -sp` | Prints your settings. |
 | `acc -t` | Tests the known charging switches. |
 | `acc -ss f` | Runs "Find my charging switch". |
 | `acc --diag` | Collects a bundle of diagnostic files for the developer. |
-| `acc -le` | Exports all logs to `/sdcard/Download/acc-logs-<device>_<date>.tgz` (one compressed file). If the copy to /sdcard fails, ACC prints the path under /data/adb/vr25/acc-data/logs/. |
+| `acc -le` | Exports all logs to `/sdcard/Download/acc-logs-<device>_<date>.tgz` (one compressed file). If the copy to /sdcard fails, ACC prints the path `/data/adb/vr25/acc-data/logs/acc-logs-<device>.tgz` instead. |
 | `acc -U` | Removes ACC, after asking you to confirm. |
 
 ## 6. Settings
@@ -138,7 +142,7 @@ Set values with `acc -s name=value`. You can set several at once: `acc -s pause_
 |---|---|---|---|
 | `pause_capacity` | `pc` | 75 | Charging stops at this percent. |
 | `resume_capacity` | `rc` | 70 | Charging starts again at this percent. |
-| `shutdown_capacity` | `sc` | 5 | ACC shuts the phone down at this percent, but only while it is not charging and has been on for 15 minutes or more. It warns when the battery is 5% above this level, and shuts down only once each time the battery drops this low. A value below 1 turns it off. |
+| `shutdown_capacity` | `sc` | 5 | ACC shuts the phone down at this percent, but only while it is not charging and has been on for 15 minutes or more. It warns when the battery is 5% above this level, and shuts down only once each time the battery drops this low. A value below 1 turns it off. It must stay below `resume_capacity`; otherwise ACC lowers it to `resume_capacity` minus 1. |
 | `cooldown_capacity` | `cc` | 101 | The level where the cooldown cycle starts. 101 means off. Cooldown only runs if you also set `cooldown_current`, or `cooldown_charge` and `cooldown_pause` (below). |
 | `off_mid` | `om` | true | Keeps charging off after a reboot or daemon restart if the battery is between your two levels. Also after you unplug and plug in again once ACC has stopped at `pause_capacity`: charging waits for `resume_capacity`. Set it to false to charge on every plug-in. |
 
@@ -159,7 +163,7 @@ Shortcuts: `acc -s c 500` limits current to 500 mA, and `acc -s c -` removes the
 Current limits work on most phones. Voltage limits are rare, and on some phones they make the battery percent drift.
 ### Temperature
 
-All values are in degrees Celsius. The default is `temperature=(45 50 40 55)`, in this order: cooldown, max, resume, shutdown. `max_temp` must be 20 to 60 and `shutdown_temp` 40 to 70. `acc -s` refuses other values, and any temperature that is not a whole number. For `cooldown_temp` and `resume_temp`, ACC adjusts the value instead and prints a note: `resume_temp` stays at 15 or more and below `max_temp`, and `cooldown_temp` stays at least 3 degrees below `max_temp`.
+All values are in degrees Celsius. The default is `temperature=(45 50 40 55)`, in this order: cooldown, max, resume, shutdown. `max_temp` must be 20 to 60 and `shutdown_temp` 40 to 70. `acc -s` refuses other values, and any temperature that is not a whole number. For `cooldown_temp` and `resume_temp`, ACC adjusts the value instead and prints a note: `resume_temp` stays at 15 or more and below `max_temp`, and `cooldown_temp` stays below `max_temp`. If `cooldown_temp` ends up less than 3 degrees below `max_temp`, ACC sets `cooldown_temp` to `max_temp` minus 5 and `resume_temp` to `max_temp` minus 10 (not below 15).
 
 | Setting | Alias | Default | What it does |
 |---|---|---|---|
@@ -184,7 +188,7 @@ The cooldown cycle starts from `cooldown_capacity` or `cooldown_temp`. It does n
 | Setting | Alias | Default | What it does |
 |---|---|---|---|
 | `allow_idle_above_pcap` | `aiapc` | false | Allows idle mode above the stop level. With false, ACC avoids idle mode above the stop level. Keep it off if the phone stays plugged in for days, so the battery is not held high. |
-| `prioritize_batt_idle_mode` | `pbim` | true | Prefers a switch that gives idle mode. `no` prefers the opposite. Used only while ACC picks the switch itself: it first tries switches it has already seen give idle mode, and gives each one up to 60 seconds to settle. |
+| `prioritize_batt_idle_mode` | `pbim` | true | Prefers a switch that gives idle mode. `no` prefers the opposite. Used only while ACC picks the switch itself: it first tries switches known to give idle mode and waits up to 60 seconds on each. |
 | `idle_apps` | `ia` | empty | App IDs or parts of them (for example `maps` matches `com.google.android.apps.maps`), separated by commas or spaces. While one of them is open, ACC uses idle mode. Example: `acc -s ia=maps,codm,pokemon`. |
 
 ### Resets, reboots and other
@@ -203,6 +207,7 @@ The cooldown cycle starts from `cooldown_capacity` or `cooldown_temp`. It does n
 | `capacity_mask` | `cm` | false | Makes Android use a scale where `shutdown_capacity` is the bottom and `pause_capacity` is 100%, so the level never looks capped. Android never sees less than 2%. Works only when `pause_capacity` is 100 or less. |
 | `temp_level` | `tl` | 0 | A second way to limit current, as a percent (0 to 100), for phones with "temperature level" or `siop_level` files. At the top level, charging current is blocked. Try `tl=1` if `max_charging_current` is ignored when the phone is hot. |
 | `amp_factor`, `volt_factor` | `af`, `vf` | not set | Unit multipliers (usually 1000000 or 1000). Only set these if `acc -i` shows wrong units. |
+| `input_amp_factor`, `temp_factor` | | not set | Unit multipliers for input current (1000 or 1000000) and temperature (1, 10 or 1000). Only set these if `acc -i` shows wrong units. |
 | `batt_status_override` | `bso` | not set | Forces the battery status to `Idle` or `Discharging` while the charging switch is off. Works only with a switch you set by hand with `acc -ss`. |
 
 ## 7. Charging switches
@@ -213,7 +218,7 @@ A charging switch is a control file that turns charging on and off. You do not h
 
 ### Find my charging switch
 
-This tool (AMPS) tests each switch on your phone and suggests one that works. It puts back every value it changed when it finishes, and reports any it could not. In AccA, tap "Find my charging switch", then "Apply this switch" to use the result. In a terminal, run `acc -ss f`; it ends by printing the `acc -s charging_switch=...` line to run. Keep the phone plugged in. Each scan in the app has a matching terminal command:
+This tool (AMPS) tests each switch on your phone and suggests one that works. It puts back every value it changed when it finishes, and reports any it could not. In AccA, tap "Find my charging switch", then "Apply this switch" to use the result. In a terminal, run `acc -ss f`; it ends by printing the `acc -s charging_switch=...` line to run. Keep the phone plugged in, unless the scan asks you to unplug. Each scan in the app has a matching terminal command:
 
 | Scan | In AccA | In a terminal | Time |
 |---|---|---|---|
@@ -239,18 +244,17 @@ Fixes for common problems.
 
 | Problem | What to do |
 |---|---|
-| `acc: not found` | Type `su` first. If it still fails, reboot, or flash the zip again. |
-| `acc: not found` or permission denied | Type `su` first. |
+| `acc: not found` or permission denied | Type `su` first. If it still fails, reboot, or flash the zip again. |
 | Charging does not stop | Run `acc -ss f` to find a switch. It only suggests one; it does not apply it. |
-| Reboot loop (the phone restarts again and again) | Open your root manager, turn the ACC module off (toggle it in Modules), reboot, then uninstall. |
+| Reboot loop (the phone restarts again and again) | See "Reboot loop" below. |
 
 ### Unable to charge
 
-On some Xiaomi phones, such as the Poco X3 Pro, ACC can trigger the power chip into blocking charging. Do not let the battery drain very low, and keep `shutdown_capacity` at its default, 5. For a fix to try, see "Rare problems" in section 11. If charging never comes back, ask on Telegram (section 12).
+On some Xiaomi phones, such as the Poco X3 Pro, ACC can trigger the power chip into blocking charging. Do not let the battery drain very low. For a fix to try, see "Rare problems" in section 11. If charging never comes back, ask on Telegram (section 12).
 
 ### Reboot loop
 
-At boot, ACC waits until Android has finished starting (up to 3 minutes). If it had to wait, it waits 1 more minute. If the phone keeps rebooting, open your root manager, turn the ACC module off and reboot. Then uninstall ACC. To stop the daemon by hand, see "Boot loops and logs" in section 11. `acc -t` saves its results to a log and skips switches that crashed the phone before.
+At boot, ACC waits until Android has finished starting (up to 3 minutes). If it had to wait, it waits 1 more minute. If the phone keeps rebooting, open your root manager, turn the ACC module off and reboot. Then uninstall ACC. If the phone cannot boot far enough to open the root manager, flash `acc_flashable_uninstaller.zip` (attached to each release) in recovery. It restores charging and removes ACC. If it says ACC files are still present, /data is encrypted: decrypt it in recovery (enter your PIN or pattern) and flash again. To stop the daemon by hand, see "Boot loops and logs" in section 11. `acc -t` saves its results to a log and skips switches that crashed the phone before.
 
 ### Charging stops and does not resume, or goes past the limit
 
@@ -258,11 +262,11 @@ Android can turn charging back on seconds after ACC turns it off, and the batter
 
 ### Why the daemon stopped
 
-Run `acc -l tail` to see the last lines of the log and the reason. When `acc` exits with 7 or 10, or the daemon exits with 1, 2, 7 or 127, ACC saves the logs to /sdcard/Download. If no switch can stop charging, run Find my charging switch (section 7).
+Run `acc -l tail` to see the last lines of the log and the reason. When `acc` exits with 7 or 10, or the daemon exits with 1, 2, 7 or 127, ACC saves the logs to `/sdcard/Download/acc-logs-<device>_<date>.tgz`, or to `/data/adb/vr25/acc-data/logs/` if that copy fails. If no switch can stop charging, run Find my charging switch (section 7).
 
 ### Does ACC work when Android is off?
 
-Not yet. See "Rare problems" in section 11.
+Usually not. ACC needs Android running. It works in some recovery menus. See "Rare problems" in section 11.
 
 ### What is idle mode?
 
@@ -278,23 +282,23 @@ Wrong control files can cause reboots. ACC blocks them (see `acc -sb` in section
 
 ### Reporting an issue
 
-Open an issue on GitHub or ask on Telegram (links in section 12). Attach the export from `acc -le`, made right after the problem happens.
+Open an issue on GitHub or ask on Telegram (links in section 12). Run `acc -le` right after the problem happens. It prints the path of the .tgz, normally /sdcard/Download/acc-logs-<device>_<date>.tgz. Attach that file.
 
 ## 9. Updating
 
 Get a new version, or go back to an old one.
 
-- From your root manager, use the module's Update button.
+- From your root manager, use the module's Update button. Magisk's Update button reads the module's update info. If your root manager shows no Update button, download the zip from Releases and flash it.
 - Or flash the release zip with `acc -F <zip>`.
-- `acc -u` (or `acc --upgrade`) downloads nothing. It only prints these two options and the releases link.
+- `acc -u` (or `acc --upgrade`) downloads nothing. It only prints these two options and the releases link, then exits with code 1.
 - You do not need to uninstall first.
-- To go back, run `acc -b`. Add `n` (`acc -b n`) to keep your current settings. Add `v` (`acc -b v`) to only print the version code it would restore.
+- To go back, run `acc -b`. It needs a backup made by a previous update. Without one it prints that nothing changed and exits 1. Add `n` (`acc -b n`) to keep your current settings. Add `v` (`acc -b v`) to only print the version code it would restore.
 
 ## 10. Uninstall
 
 Remove ACC.
 
-Run `acc -U`. ACC asks you to confirm, then removes itself, including its copy inside AccA's folder. The AccA app itself stays installed; uninstall it like any app. To skip the question, for example in a script or on a phone with no console, run `acc -U a`.
+Run `acc -U` and type `yes` to confirm (`acc -U a` skips the question, for example in a script or on a phone with no console). ACC first restores normal charging and the battery level display, then deletes the module, your settings and its logs, its boot scripts, and its copy inside AccA. Logs you exported to /sdcard/Download are kept. AccA stays installed; uninstall it like any app. No reboot is needed.
 
 ## 11. Advanced
 
@@ -339,6 +343,10 @@ Use these for less common jobs.
 | `acc -b` | Goes back to the previous ACC version (section 9). |
 | `acc -F` | Flashes a zip. With no zip, opens a file picker. |
 | `acc -u` | Prints how to update (it no longer updates by itself). |
+| `acc -v` | Prints the ACC version and version code. |
+| `acc -H <mAh>` | Prints an estimated battery health from the design capacity you give. |
+| `acc -w` | Shows live battery readings until you press Ctrl+C. |
+| `acc -R` | Resets battery stats. |
 | `acc --diag-verbose on 6` | Makes the next `acc --diag` include a live sample, for a rare bug. Turns itself off after the hours you give (default 24). |
 
 ### Fast-charge and boot commands
@@ -369,13 +377,13 @@ Use these to set, block or add charging switches by hand.
 
 - You can set a switch directly: `acc -s s="battery/charging_enabled 1 0 --"`. The ` --` at the end turns off the automatic search.
 - `acc -sb` lists control files that crashed the phone during a scan. ACC never writes to them again. `acc -sb rm <file>` allows one again, and `acc -sb clear` allows all. `acc -sb add <file>` blocks one yourself.
-- A control file can exist and still refuse writes. To change the list of control files ACC uses, copy `ctrl-files.sh` to `/data/adb/vr25/acc-data/plugins/` and edit the copy. Then run `acc -D restart` to load the change.
+- To change which control files ACC tries, copy `ctrl-files.sh` from `/data/adb/vr25/acc/` to `/data/adb/vr25/acc-data/plugins/`, edit the copy, then run `acc -D restart`.
 
 ### Diagnostic bundle
 
 Use this to collect the files a developer needs to find a problem.
 
-`acc --diag` collects one bundle for the developer. It covers charging, reboots and root. It holds your device name, your settings, the live charge state, ACC's logs, and Android's crash and reboot records. Serial numbers, IMEI, IMSI, ICCID, Android ID, MAC addresses and email addresses are replaced with placeholders such as `[REDACTED]`, `[MAC]` or `[EMAIL]` in the bundle's text, log and JSON files.
+`acc --diag` collects one bundle for the developer. It covers charging, reboots and root. It holds your device name, your settings, the live charge state, ACC's logs, and Android's crash and reboot records. Serial numbers, IMEI, IMSI, ICCID, MEID and Android ID in property dumps, and MAC and email addresses anywhere in the bundle's text, log and JSON files, are replaced with placeholders such as `[REDACTED]`, `[MAC]` or `[EMAIL]`.
 
 - `acc --diag --core` is small and the default.
 - `acc --diag --full` adds everything.
@@ -391,7 +399,7 @@ During a boot loop you have time to run `pkill -9 -f accd` (force-stops the daem
 
 - Logs that vanish at reboot: `/dev/.vr25/acc/`.
 - Logs that stay: `/data/adb/vr25/acc-data/logs/`.
-- `/data/adb/vr25/acc-data/logs/write.log` lists control files ACC blocked. Their lines start with a hash (`#`).
+- `/data/adb/vr25/acc-data/logs/write.log` lists control files ACC wrote to. A line that starts with `#` is a file ACC blocked.
 
 ### Rare problems
 
@@ -427,8 +435,6 @@ For scripts and developers. When a command fails, it returns one of these number
 | 16 | Not used anymore. |
 
 </details>
-
-When `acc` exits with 7 or 10, or the daemon exits with 1, 2, 7 or 127, ACC saves the logs to /sdcard/Download.
 
 ## 12. Links, credits and license
 
